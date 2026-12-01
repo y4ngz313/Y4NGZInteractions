@@ -108,7 +108,12 @@ namespace Y4NGZInteractions.Examples.Editor
             var curve = AnimationCurve.EaseInOut(0f, 0f, 0.55f, 55f);
             curve.AddKey(new Keyframe(1.1f, 0f));
             clip.SetCurve(
-                "spine.004/shoulder.R/arm.R",
+                "spine/spine.001/spine.002/spine.003/shoulder.R/arm.R_upper",
+                typeof(Transform),
+                "localEulerAnglesRaw.z",
+                curve);
+            clip.SetCurve(
+                "ScavengerModelArmsOnly/metarig/spine.003/shoulder.R/arm.R_upper",
                 typeof(Transform),
                 "localEulerAnglesRaw.z",
                 curve);
@@ -175,19 +180,47 @@ namespace Y4NGZInteractions.Examples.Editor
 
         private static void CreateBodyProxyPrefab()
         {
+            // Clean-room primitive proxy matching the verified Lethal Company v81 metarig hierarchy.
             var root = new GameObject("BodyWorldProxy");
-            Transform spine = NewChild(root.transform, "spine.004");
-            Transform shoulderRight = NewChild(spine, "shoulder.R");
-            Transform armRight = PrimitiveChild(shoulderRight, "arm.R", PrimitiveType.Capsule);
-            Transform forearmRight = NewChild(armRight, "forearm.R");
-            PrimitiveChild(forearmRight, "hand.R", PrimitiveType.Cube);
-            Transform shoulderLeft = NewChild(spine, "shoulder.L");
-            Transform armLeft = PrimitiveChild(shoulderLeft, "arm.L", PrimitiveType.Capsule);
-            Transform forearmLeft = NewChild(armLeft, "forearm.L");
-            PrimitiveChild(forearmLeft, "hand.L", PrimitiveType.Cube);
-            PrimitiveChild(spine, "head", PrimitiveType.Sphere);
-            PrimitiveChild(root.transform, "thigh.R", PrimitiveType.Capsule);
-            PrimitiveChild(root.transform, "thigh.L", PrimitiveType.Capsule);
+            Transform spine = NewChild(root.transform, "spine");
+            Transform spine001 = NewChild(spine, "spine.001");
+            Transform spine002 = NewChild(spine001, "spine.002");
+            Transform spine003 = NewChild(spine002, "spine.003");
+            PrimitiveChild(spine003, "spine.004", PrimitiveType.Sphere);
+
+            Transform shoulderRight = NewChild(spine003, "shoulder.R");
+            Transform armRightUpper = PrimitiveChild(shoulderRight, "arm.R_upper", PrimitiveType.Capsule);
+            Transform armRightLower = NewChild(armRightUpper, "arm.R_lower");
+            PrimitiveChild(armRightLower, "hand.R", PrimitiveType.Cube);
+
+            Transform shoulderLeft = NewChild(spine003, "shoulder.L");
+            Transform armLeftUpper = PrimitiveChild(shoulderLeft, "arm.L_upper", PrimitiveType.Capsule);
+            Transform armLeftLower = NewChild(armLeftUpper, "arm.L_lower");
+            PrimitiveChild(armLeftLower, "hand.L", PrimitiveType.Cube);
+
+            Transform thighRight = PrimitiveChild(spine, "thigh.R", PrimitiveType.Capsule);
+            Transform shinRight = NewChild(thighRight, "shin.R");
+            NewChild(shinRight, "foot.R");
+
+            Transform thighLeft = PrimitiveChild(spine, "thigh.L", PrimitiveType.Capsule);
+            Transform shinLeft = NewChild(thighLeft, "shin.L");
+            NewChild(shinLeft, "foot.L");
+
+            // First-person arms subtree under ScavengerModelArmsOnly/metarig
+            Transform armsOnly = NewChild(root.transform, "ScavengerModelArmsOnly");
+            Transform fpMetarig = NewChild(armsOnly, "metarig");
+            Transform fpSpine003 = NewChild(fpMetarig, "spine.003");
+
+            Transform fpShoulderRight = NewChild(fpSpine003, "shoulder.R");
+            Transform fpArmRightUpper = PrimitiveChild(fpShoulderRight, "arm.R_upper", PrimitiveType.Capsule);
+            Transform fpArmRightLower = NewChild(fpArmRightUpper, "arm.R_lower");
+            PrimitiveChild(fpArmRightLower, "hand.R", PrimitiveType.Cube);
+
+            Transform fpShoulderLeft = NewChild(fpSpine003, "shoulder.L");
+            Transform fpArmLeftUpper = PrimitiveChild(fpShoulderLeft, "arm.L_upper", PrimitiveType.Capsule);
+            Transform fpArmLeftLower = NewChild(fpArmLeftUpper, "arm.L_lower");
+            PrimitiveChild(fpArmLeftLower, "hand.L", PrimitiveType.Cube);
+
             PrefabUtility.SaveAsPrefabAsset(root, SourceRoot + "/BodyWorldProxy.prefab");
             UnityEngine.Object.DestroyImmediate(root);
         }

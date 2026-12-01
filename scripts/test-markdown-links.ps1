@@ -10,6 +10,10 @@ $files += @(Get-ChildItem -LiteralPath (Join-Path $repoRoot "examples") -Recurse
     ForEach-Object { $_.FullName })
 $files += @(Get-ChildItem -LiteralPath (Join-Path $repoRoot "release") -Filter "*.md" |
     ForEach-Object { $_.FullName })
+if (Test-Path -LiteralPath (Join-Path $repoRoot "templates")) {
+    $files += @(Get-ChildItem -LiteralPath (Join-Path $repoRoot "templates") -Recurse -Filter "*.md" |
+        ForEach-Object { $_.FullName })
+}
 
 $failures = New-Object Collections.Generic.List[string]
 $linkPattern = [regex]'\[[^\]]+\]\(([^)]+)\)'

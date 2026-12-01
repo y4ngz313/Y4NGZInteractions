@@ -1,6 +1,23 @@
 # Changelog
 
-Last updated: 2026-11-28
+Last updated: 2026-12-01
+
+## 1.1.0
+
+### New features (additive 1.x API — binary compatible with 1.0.x consumers)
+
+- **`PlayableOverlay` presentation mode & code-first C# API:** Play one or more `AnimationClip`s on a player without authoring a 6-layer shell `AnimatorController` or JSON manifest (`TryPlayClip`, `PlayClipOptions`, `InteractionBodyMask`, `RuntimeInteractionPackBuilder`, `TryRegisterRuntimePack`, `TrySetOverlayClipTime`, `TrySetOverlayLayerWeight`). Built on Unity `PlayableGraph`, preserving vanilla locomotion and coexisting cleanly with third-party animation mods.
+- **Priority preemption & suspend/resume:** Added `InteractionAnimationPriority` (`AmbientGesture`, `HeldItem`, `AbilityAction`, `StationOrMovement`, `EnemyOrCutscene`), `InteractionAnimationConflictPolicy.PreemptByPriority`, `SuspendWhenPreempted`, and `ResumeSettleSeconds` so temporary stations, slides, ladders, and enemy grabs suspend and automatically resume held-item poses.
+- **Cooperative body claims & inspection:** Added `TryClaimPlayerBody`, `TryReleasePlayerBody`, `IsPlayerBodyClaimed`, `TryGetInteractionInfo`, `TryStopInteractionsForPlayer`, `TrySetInteractionPlaybackSpeed`, `TryGetSpawnedProp`, and `TryGetViewmodelRoot` so mods that animate the player outside the API can coordinate cleanly with active sessions.
+- **Opt-in multiplayer sync helper:** Added `LCInteractionNetworkSync` (`EnsureRegistered`, `TryStartSynced`, `TryStopSynced`, `TryBeginExitSynced`) over Unity Netcode `CustomMessagingManager`. Sends zero messages unless explicitly called.
+- **Mod-author ergonomics & templates:** Shipped `Y4NGZInteractions.xml` inside the Thunderstore package for IDE IntelliSense, added NuGet `.nupkg` packaging metadata, added a schema-2 JSON Schema (`schemas/interaction-manifest.v2.schema.json`), added a clean-room Blender player armature template (`templates/blender/`), updated the Unity example to animate verified v81 player bone paths, and overhauled the developer documentation.
+
+### Stability & compatibility fixes
+
+- Fixed camera rotation and position stabilizer teardown lifecycle so stabilizers stop safely on death, ladder climbing, vanilla special animations, or failed animator restore, and never latch a stale baseline across repeated crouches.
+- Hardened `VanillaPlayerStateMonitor` and added `VanillaSpecialAnimationPreWritePatches` so active sessions yield cleanly before vanilla enters ladders, terminals, or special animations (without false-blocking on non-grabbing enemies).
+- Improved third-party compatibility: unwrapped `AnimatorOverrideController` instances (such as TooManyEmotes) before controller ownership checks, hid `ModelReplacementAPI` / `LethalVRM` viewmodel proxies cleanly during `DedicatedLocalViewmodel` sessions, skipped camera-pin fighting when XR / LCVR is active, silenced Netcode layer-sync RPC noise on custom layers `>= 6`, and stripped `NetworkObject`/script/particle side effects on local viewmodels and `localBodyCopy` prop clones.
+- Fixed bundle retention when `bundleInternalName` is omitted, destroyed temporary `AnimatorOverrideController` clones on stop, used monotonic scaled delta time for session clocks, preserved live animator parameters/layer weights across snapshots, ensured `ExitPoseBlendPlayerLoop` re-installs cleanly, and pruned destroyed players from `RestoreDiagnostics`.
 
 ## 1.0.7
 

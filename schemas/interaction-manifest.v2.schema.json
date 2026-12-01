@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/y4ngz313/Y4NGZInteractions/main/schemas/interaction-manifest.v2.schema.json",
+  "title": "Y4NGZInteractions Manifest (Schema 2)",
+  "description": "Strict schema-2 manifest describing a BodyWorld or DedicatedLocalViewmodel interaction for Y4NGZInteractions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "interactionId", "durationSeconds"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema URI for editor tooling. Strip before runtime registration if strict unknown-field checking is active."
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 2,
+      "description": "Must be 2 for new content."
+    },
+    "interactionId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Must match the registered InteractionAnimationDefinition.InteractionId."
+    },
+    "durationSeconds": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Natural lifetime in seconds. 0 disables timed completion."
+    },
+    "bundleInternalName": {
+      "type": "string",
+      "description": "Optional bundle cache identity."
+    },
+    "localViewmodel": {
+      "$ref": "#/$defs/localViewmodel"
+    },
+    "body": {
+      "$ref": "#/$defs/body"
+    }
+  },
+  "$defs": {
+    "vector3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" }
+      }
+    },
+    "localViewmodel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bundleFileName", "prefabAssetName", "controllerAssetName", "cameraAnchorPath"],
+      "properties": {
+        "bundleFileName": { "type": "string", "minLength": 1 },
+        "bundleInternalName": { "type": "string" },
+        "prefabAssetName": { "type": "string", "minLength": 1 },
+        "controllerAssetName": { "type": "string", "minLength": 1 },
+        "activeBool": { "type": "string" },
+        "enterTrigger": { "type": "string" },
+        "exitTrigger": { "type": "string" },
+        "exitSeconds": { "type": "number", "minimum": 0 },
+        "cameraAnchorPath": { "type": "string", "minLength": 1 },
+        "cameraLocalPosition": { "$ref": "#/$defs/vector3" },
+        "cameraLocalEuler": { "$ref": "#/$defs/vector3" },
+        "localScale": { "$ref": "#/$defs/vector3" },
+        "hideVanillaFirstPersonArms": { "type": "boolean", "default": true },
+        "prefabRenderersToHide": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "prefabRenderersToShow": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "bodyLayer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "viewers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["localFirstPerson", "localThirdPerson", "remote"]
+          }
+        },
+        "weight": {
+          "type": "number",
+          "description": "-1 follows the session ramp; 0..1 pins the base weight."
+        },
+        "yieldTo": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["sprint", "handsOnWall"]
+          }
+        }
+      }
+    },
+    "clipPackOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "clip"],
+      "properties": {
+        "slot": { "type": "string", "minLength": 1 },
+        "clip": { "type": "string", "minLength": 1 }
+      }
+    },
+    "clipPack": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "bundleFileName": { "type": "string" },
+        "bundleInternalName": { "type": "string" },
+        "overrides": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/clipPackOverride" }
+        }
+      }
+    },
+    "prop": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "bundleFileName": { "type": "string" },
+        "bundleInternalName": { "type": "string" },
+        "prefabAssetName": { "type": "string" },
+        "attachBonePath": { "type": "string" },
+        "localPosition": { "$ref": "#/$defs/vector3" },
+        "localEulerAngles": { "$ref": "#/$defs/vector3" },
+        "localScale": { "type": "number", "exclusiveMinimum": 0, "default": 1 },
+        "releaseSeconds": { "type": "number", "minimum": 0, "default": 0 },
+        "localBodyCopy": { "type": "boolean", "default": false }
+      }
+    },
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "bundleFileName": { "type": "string" },
+        "bundleInternalName": { "type": "string" },
+        "controllerAssetName": { "type": "string" },
+        "activeBool": { "type": "string" },
+        "enterTrigger": { "type": "string" },
+        "exitTrigger": { "type": "string" },
+        "fullBodyLayer": { "type": "string" },
+        "firstPersonArmsLayer": { "type": "string" },
+        "startLayerWeight": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 },
+        "layerWeightRampSeconds": { "type": "number", "minimum": 0, "default": 0 },
+        "fullBodyLayerWeight": { "type": "number", "default": -1 },
+        "enterLayerFadeSeconds": { "type": "number", "minimum": 0, "default": 0 },
+        "naturalEndLayerFadeSeconds": { "type": "number", "minimum": 0, "default": 0 },
+        "rebuildRigBuilders": { "type": "boolean", "default": false },
+        "exitSeconds": { "type": "number", "minimum": 0, "default": 0 },
+        "movementParameter": { "type": "string" },
+        "preserveGameplayCamera": { "type": "boolean", "default": true },
+        "stopOnGameplayCameraDisplacement": { "type": "boolean", "default": true },
+        "stabilizeLocalCameraPosition": { "type": "boolean", "default": false },
+        "localCameraOwnedExternally": { "type": "boolean", "default": false },
+        "stopOnVanillaSpecialAnimation": { "type": "boolean", "default": true },
+        "layers": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/bodyLayer" }
+        },
+        "clipPack": { "$ref": "#/$defs/clipPack" },
+        "prop": { "$ref": "#/$defs/prop" }
+      }
+    }
+  }
+}

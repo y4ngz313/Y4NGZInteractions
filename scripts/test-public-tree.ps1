@@ -13,7 +13,10 @@ $tracked = @(git -C $repoRoot ls-files --cached --others --exclude-standard)
 $violations = New-Object Collections.Generic.List[string]
 foreach ($relativePath in $tracked) {
     $normalized = $relativePath.Replace("\", "/")
-    if ($skip -contains $normalized -or $normalized.EndsWith(".png")) {
+    if ($skip -contains $normalized -or
+        $normalized.EndsWith(".png") -or
+        $normalized.EndsWith(".blend") -or
+        $normalized.EndsWith(".unitypackage")) {
         continue
     }
     $fullPath = Join-Path $repoRoot $relativePath

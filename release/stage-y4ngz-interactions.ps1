@@ -9,8 +9,8 @@ Set-StrictMode -Version Latest
 $packageName = "Y4NGZInteractions"
 $packageNamespace = "y4ngz313"
 $packageId = "$packageNamespace-$packageName"
-$websiteUrl = "https://github.com/y4ngz313"
-$description = "Animation library used by Y4NGZ mods. Adds nothing on its own."
+$websiteUrl = "https://github.com/y4ngz313/Y4NGZInteractions"
+$description = "Custom player & first-person animation library for Lethal Company mods. Play custom clips or viewmodels with clean rig restoration."
 $dependencies = @("BepInEx-BepInExPack-5.4.2305")
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -33,8 +33,12 @@ if (-not $SkipBuild) {
 }
 
 $dllPath = Join-Path $repoRoot "src/Y4NGZInteractions/bin/Release/Y4NGZInteractions.dll"
+$xmlPath = Join-Path $repoRoot "src/Y4NGZInteractions/bin/Release/Y4NGZInteractions.xml"
 if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
     throw "Release DLL is missing: $dllPath"
+}
+if (-not (Test-Path -LiteralPath $xmlPath -PathType Leaf)) {
+    throw "Release XML documentation is missing: $xmlPath"
 }
 
 $fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($dllPath).FileVersion
@@ -57,6 +61,7 @@ New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
 
 $sourceFiles = [ordered]@{
     "Y4NGZInteractions.dll" = $dllPath
+    "Y4NGZInteractions.xml" = $xmlPath
     "icon.png" = Join-Path $PSScriptRoot "icon.png"
     "README.md" = Join-Path $PSScriptRoot "THUNDERSTORE_README.md"
     "LICENSE" = Join-Path $repoRoot "LICENSE"

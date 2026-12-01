@@ -1,97 +1,89 @@
 # Y4NGZInteractions
 
-Last updated: 2026-08-19
+Last updated: 2026-12-01
 
-Y4NGZInteractions is a consumer-agnostic, local animation presentation API for Lethal Company mods. It owns presentation resources for the lifetime of an interaction, plays a consumer-authored controller or viewmodel, and restores the affected player, camera, arms, rig, and prop state when the interaction ends.
+Y4NGZInteractions is an open-source, consumer-agnostic custom animation library for Lethal Company mods. Play custom player clips (`PlayableOverlay`), full controller overrides (`BodyWorld`), or camera-space first-person rigs (`DedicatedLocalViewmodel`) with automatic rig, camera, visor, prop, and crouch-stance restoration.
 
-This development repository, its living authoring docs, and its issue tracker are
-private. The release package contains only the consumer-facing README, license,
-changelog, manifest, icon, and DLL listed below.
+## Quick start (5 lines of C#)
 
-It is not a networking service and it does not retarget animations at runtime. Every client that should see an interaction must receive that fact through networking owned by the consuming mod and invoke the API locally.
-
-## Choose a presentation
-
-| Presentation | Use it when | Authoring requirement |
-| --- | --- | --- |
-| BodyWorld | Other players must see the animation, or the local body must animate in world space | Controller and clips authored for the supported Lethal Company player hierarchy |
-| DedicatedLocalViewmodel | Only the local player needs a camera-space rig | Any self-contained consumer-authored prefab, controller, rig, and clips |
-
-A local BodyWorld session owns both the body animator and local camera/arms presentation. A remote BodyWorld session owns only that remote player's body animator. A DedicatedLocalViewmodel session owns the local camera/arms presentation and is rejected for remote players.
-
-## Five-minute orientation
-
-1. Install or build Y4NGZInteractions.
-2. Run the supplied sample before writing integration code: see [Getting Started](docs/GETTING_STARTED.md).
-3. Build the two clean-room bundles with the pinned Unity example project.
-4. Build the sample BepInEx consumer and copy its output plus the example bundles to a clean profile.
-5. Use the sample hotkeys to exercise BodyWorld and DedicatedLocalViewmodel.
-6. Copy the registration/start pattern into your mod and replace the sample payload.
-
-The smallest registration looks like this:
+Want to play an `AnimationClip` on a player without building a 6-layer `AnimatorController` or writing JSON? Use `TryPlayClip` (`PlayableOverlay` mode):
 
 ~~~csharp
-var pack = new InteractionAnimationPackDefinition
+using Y4NGZInteractions.InteractionAnimationApi;
+
+var options = new PlayClipOptions
 {
-    PackId = "example.interactions",
-    Version = "1.0.0",
-    AssetRootPath = assetDirectory,
-    Interactions = new[]
-    {
-        new InteractionAnimationDefinition
-        {
-            InteractionId = "wave",
-            PresentationKind = InteractionAnimationPresentationKind.BodyWorld,
-            ManifestJson = File.ReadAllText(manifestPath)
-        }
-    }
+    Clip = myWaveClip,
+    Mask = InteractionBodyMask.UpperBodyAndFirstPersonArms,
+    FadeInSeconds = 0.12f,
+    FadeOutSeconds = 0.15f
 };
 
-if (!LCInteractionAnimationAPI.TryRegisterInteractionPack(pack, out string reason))
-    Logger.LogError(reason);
+if (LCInteractionAnimationAPI.TryPlayClip(player, options, out InteractionAnimationHandle handle, out string reason))
+    activeHandle = handle;
 ~~~
 
-Starting is handle-scoped and rejects conflicts unless interruption is explicitly requested:
+Want other players in multiplayer to see a registered animation without writing custom Netcode RPCs? Register a code-first pack once and call the optional opt-in `LCInteractionNetworkSync` helper:
 
 ~~~csharp
+using Y4NGZInteractions.InteractionAnimationApi;
+using Y4NGZInteractions.InteractionAnimationApi.Networking;
+
+var pack = new RuntimeInteractionPackBuilder("my.mod.emotes", "1.0.0")
+    .AddOverlayClip("wave", myWaveClip, o => o.Mask = InteractionBodyMask.UpperBodyAndFirstPersonArms)
+    .Build();
+
+LCInteractionAnimationAPI.TryRegisterRuntimePack(pack, out _);
+
 var request = new InteractionAnimationRequest
 {
-    Player = targetPlayer,
-    PackId = "example.interactions",
+    Player = localPlayer,
+    PackId = "my.mod.emotes",
     InteractionId = "wave",
-    ConflictPolicy = InteractionAnimationConflictPolicy.RejectIfBusy
+    Priority = InteractionAnimationPriority.AmbientGesture,
+    ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority
 };
 
-if (LCInteractionAnimationAPI.TryStartInteraction(
-        request, out InteractionAnimationHandle handle, out string reason))
-{
-    activeHandle = handle;
-}
+LCInteractionNetworkSync.TryStartSynced(request, out InteractionAnimationHandle handle, out _);
 ~~~
 
-Subscribe to InteractionEnded when your consumer needs an authoritative local completion notification. The event fires exactly once after restoration and lease release.
+`LCInteractionNetworkSync` is completely opt-in: if you never call it, Y4NGZInteractions sends zero network traffic and you remain free to use your own RPCs or networking library.
 
-## Important limitations
+## Choose a presentation mode
 
-- Networking belongs to the consuming mod. The repository example shows a minimal named-message broadcast.
-- Runtime retargeting is outside the API. Unity Humanoid, manual keyframe transfer, custom scripts, and DCC workflows are all valid inputs if their output passes validation.
-- BodyWorld clips must match the supported player hierarchy and controller contract.
-- DedicatedLocalViewmodel content is local-player-only.
-- The API accepts schema-1 JSON through a migration path during the 1.x line, but new content must use strict schema 2.
-- Unknown schema-2 fields and unsafe bundle or transform paths are errors.
-- The public C# surface is frozen by a checked analyzer baseline. Public signature changes require a deliberate compatibility decision.
+| Presentation | Recommended for | Authoring requirement |
+| --- | --- | --- |
+| **PlayableOverlay** *(1.1+, recommended)* | One-shot gestures, holds, emotes, carry/grab poses, or blended upper-body overlays | Just an `AnimationClip` authored for the LC player rig — **no AnimatorController or JSON required**, preserves vanilla locomotion and coexists cleanly with other mods |
+| **DedicatedLocalViewmodel** | First-person-only tools, custom rigs, or camera-space animations | Any self-contained prefab, controller, rig, and clips |
+| **BodyWorld** | Complex multi-state weapon or station controllers that need custom layers, clip packs, and vanilla crouch/sprint layer integration | Schema-2 JSON manifest + AnimatorController authored for the LC player rig |
+
+```mermaid
+flowchart TD
+    Start["Need a custom player animation?"] --> Q1{"Only the local first-person\ncamera should see it?"}
+    Q1 -->|Yes| VM["DedicatedLocalViewmodel\n(self-contained prefab + rig)"]
+    Q1 -->|No| Q2{"Need a custom multi-state\nAnimatorController state machine?"}
+    Q2 -->|No — just 1+ AnimationClips| PO["PlayableOverlay (Recommended)\nTryPlayClip / RuntimeInteractionPackBuilder"]
+    Q2 -->|Yes — custom layers/transitions| BW["BodyWorld\nSchema-2 JSON + Shell Controller"]
+```
+
+## Authoring templates & tooling
+
+- **Clean-room Blender player armature:** [templates/README.md](templates/README.md) — ready-to-animate `.blend` rig matching Lethal Company's verified v81 `metarig` and `ScavengerModelArmsOnly/metarig` bone names and hierarchy, with zero extracted game meshes or textures.
+- **Unity Editor validator & example builder:** [examples/UnityProject](examples/UnityProject) (exportable as a `.unitypackage` via `scripts/export-unitypackage.ps1`).
+- **Manifest JSON Schema:** [schemas/interaction-manifest.v2.schema.json](schemas/interaction-manifest.v2.schema.json) — drop `"$schema"` into your manifest for VS Code / Rider autocomplete and validation.
+- **XML IntelliSense docs:** `Y4NGZInteractions.xml` ships beside `Y4NGZInteractions.dll` inside the Thunderstore release archive and NuGet package.
 
 ## Documentation
 
-- [Getting Started](docs/GETTING_STARTED.md)
-- [Authoring Guide](docs/AUTHORING_GUIDE.md)
-- [API Reference](docs/API_REFERENCE.md)
-- [Manifest Reference](docs/MANIFEST_REFERENCE.md)
-- [Lethal Company Rig Reference](docs/LETHAL_COMPANY_RIG_REFERENCE.md)
-- [Advanced Prop Recipe](docs/ADVANCED_PROP_RECIPE.md)
-- [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [1.0 Migration Guide](docs/MIGRATION_1_0.md)
+- [Getting Started](docs/GETTING_STARTED.md) — 5-minute code-first tutorial + sample consumer walkthrough
+- [API Reference](docs/API_REFERENCE.md) — `TryPlayClip`, `RuntimeInteractionPackBuilder`, priorities, suspend/resume, body claims, optional `LCInteractionNetworkSync`, and `BodyWorld`/`DedicatedLocalViewmodel`
+- [Lethal Company Rig Reference](docs/LETHAL_COMPANY_RIG_REFERENCE.md) — verified v81 bone paths (spine, head, arms, fingers, legs, feet, IK targets, item holders)
+- [Authoring Guide](docs/AUTHORING_GUIDE.md) — building AssetBundles and validating clips
+- [Manifest Reference](docs/MANIFEST_REFERENCE.md) — strict schema-2 JSON fields and schema-1 migration
+- [Advanced Prop Recipe](docs/ADVANCED_PROP_RECIPE.md) — prop attachments, `localBodyCopy`, and clip packs
+- [Troubleshooting](docs/TROUBLESHOOTING.md) — stable failure codes and restoration diagnostics
+- [Architecture](docs/ARCHITECTURE.md) — resource leases, priority preemption, execution order, and [internal deep dives](docs/internals/ARCHITECTURE_INTERNALS.md)
+- [1.0 Migration Guide](docs/MIGRATION_1_0.md) — deliberate pre-1.0 contract changes
 
 ## Build and verify
 
@@ -107,21 +99,26 @@ powershell -ExecutionPolicy Bypass -File scripts/test-markdown-links.ps1
 powershell -ExecutionPolicy Bypass -File release/stage-y4ngz-interactions.ps1 -SkipBuild
 ~~~
 
-Release builds do not deploy automatically. For an explicit local developer deployment, set both EnableProfileDeploy=true and DeployTarget to the intended plugin directory.
+To pack a local NuGet package for IDE/CI consumption:
+
+~~~powershell
+dotnet pack src/Y4NGZInteractions/Y4NGZInteractions.csproj -c Release -o release/nuget
+~~~
 
 ## Package contents
 
-The Thunderstore package contains only:
+The Thunderstore package contains:
 
-- Y4NGZInteractions.dll
-- icon.png
-- README.md
-- LICENSE
-- CHANGELOG.md
-- manifest.json
+- `Y4NGZInteractions.dll`
+- `Y4NGZInteractions.xml` (XML documentation for IDE IntelliSense)
+- `icon.png`
+- `README.md`
+- `LICENSE`
+- `CHANGELOG.md`
+- `manifest.json`
 
-Examples, authoring projects, tests, source assets, and generated animation bundles remain repository-only.
+Examples, templates, authoring projects, tests, and generated animation bundles remain repository-only.
 
 ## License
 
-Code and original example assets are available under the [MIT License](LICENSE).
+Code, templates, and original example assets are available under the [MIT License](LICENSE).
