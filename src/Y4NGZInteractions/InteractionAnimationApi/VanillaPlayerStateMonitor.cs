@@ -170,7 +170,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 try
                 {
                     EnemyAI enemy = player.inAnimationWithEnemy;
-                    inEnemyAnim = enemy != null && !enemy.isEnemyDead;
+                    inEnemyAnim = enemy != null && !enemy.isEnemyDead && !(enemy is MouthDogAI);
                 }
                 catch { }
 
