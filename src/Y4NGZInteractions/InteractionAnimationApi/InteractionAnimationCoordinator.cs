@@ -1163,7 +1163,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 if (!ReferenceEquals(claim.Player, player))
                     continue;
                 bool blocks = policy == InteractionAnimationConflictPolicy.PreemptByPriority
-                    ? claim.Priority >= requestPriority
+                    ? claim.Priority > requestPriority
                     : true;
                 if (blocks)
                 {

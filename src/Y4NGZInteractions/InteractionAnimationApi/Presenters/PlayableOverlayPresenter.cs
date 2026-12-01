@@ -36,6 +36,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private Animator bodyAnimator;
         private PlayableGraph graph;
         private AnimationLayerMixerPlayable mixer;
+        private bool usingMixer;
         private AnimationClipPlayable[] clipPlayables = Array.Empty<AnimationClipPlayable>();
         private AnimationPlayableOutput output;
         private AvatarMask generatedMask;
@@ -158,27 +159,45 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 graph = PlayableGraph.Create(graphName);
                 graph.SetTimeUpdateMode(DirectorUpdateMode.GameTime);
 
-                mixer = AnimationLayerMixerPlayable.Create(graph, clips.Count);
                 clipPlayables = new AnimationClipPlayable[clips.Count];
                 generatedMask = BuildAvatarMaskIfNeeded(
                     bodyAnimator.transform, payload.Mask, payload.CustomBonePaths);
 
+                usingMixer = clips.Count > 1 || generatedMask != null;
                 for (int i = 0; i < clips.Count; i++)
                 {
                     AnimationClipPlayable playable = AnimationClipPlayable.Create(graph, clips[i]);
                     playable.SetApplyFootIK(false);
                     playable.SetSpeed(payload.PlaybackSpeed);
-                    graph.Connect(playable, 0, mixer, i);
-                    mixer.SetInputWeight(i, 1f);
-                    if (generatedMask != null)
-                        mixer.SetLayerMaskFromAvatarMask((uint)i, generatedMask);
                     clipPlayables[i] = playable;
                 }
 
                 output = AnimationPlayableOutput.Create(graph, graphName, bodyAnimator);
                 output.SetAnimationStreamSource(AnimationStreamSource.PreviousInputs);
                 output.SetSortingOrder(OverlaySortingOrder);
-                output.SetSourcePlayable(mixer);
+
+                if (usingMixer)
+                {
+                    // Port 0 stays unconnected so AnimationStreamSource.PreviousInputs passes through
+                    // untouched at weight 1.0, allowing every clip on ports 1..N to blend independently
+                    // from 0..1 over the live AnimatorController without mutating layer 0 base weight.
+                    mixer = AnimationLayerMixerPlayable.Create(graph, clips.Count + 1);
+                    mixer.SetInputWeight(0, 1f);
+                    for (int i = 0; i < clips.Count; i++)
+                    {
+                        int port = i + 1;
+                        graph.Connect(clipPlayables[i], 0, mixer, port);
+                        mixer.SetLayerAdditive((uint)port, false);
+                        mixer.SetInputWeight(port, 0f);
+                        if (generatedMask != null)
+                            mixer.SetLayerMaskFromAvatarMask((uint)port, generatedMask);
+                    }
+                    output.SetSourcePlayable(mixer);
+                }
+                else
+                {
+                    output.SetSourcePlayable(clipPlayables[0]);
+                }
 
                 core = new PlayableOverlayCore(
                     clips.Count,
@@ -189,7 +208,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     payload.PlaybackSpeed,
                     BlendingSettings.SmoothBlending);
 
-                output.SetWeight(core.SessionWeight);
+                ApplyWeights();
                 graph.Play();
 
                 if (payload.DampenAnimationRigging)
@@ -224,14 +243,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             viewer = ResolveViewer(context?.Request?.Player);
             core.Step(deltaTime);
 
-            output.SetWeight(core.SessionWeight);
+            ApplyWeights();
             for (int i = 0; i < clipPlayables.Length; i++)
             {
                 if (!clipPlayables[i].IsValid())
                     continue;
-                mixer.SetInputWeight(i, core.GetEffectiveLayerWeight(i) > 0f && core.SessionWeight > 0f
-                    ? core.GetEffectiveLayerWeight(i) / core.SessionWeight
-                    : 0f);
                 if (core.TryGetManualClipTime(i, out float manualTime))
                 {
                     clipPlayables[i].SetSpeed(0d);
@@ -282,6 +298,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             clipPlayables = Array.Empty<AnimationClipPlayable>();
+            usingMixer = false;
             core = null;
             bodyAnimator = null;
             requestedStopReason = null;
@@ -334,7 +351,33 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
         internal bool TrySetLayerWeight(int layerIndex, float weight)
         {
-            return active && core != null && core.TrySetLayerWeight(layerIndex, weight);
+            if (!active || core == null || !core.TrySetLayerWeight(layerIndex, weight))
+                return false;
+            ApplyWeights();
+            return true;
+        }
+
+        private void ApplyWeights()
+        {
+            if (core == null || !graph.IsValid())
+                return;
+
+            if (!usingMixer)
+            {
+                float w0 = clipPlayables.Length > 0 ? core.GetEffectiveLayerWeight(0) : 0f;
+                output.SetWeight(w0);
+                return;
+            }
+
+            float maxWeight = 0f;
+            for (int i = 0; i < clipPlayables.Length; i++)
+            {
+                float w = core.GetEffectiveLayerWeight(i);
+                mixer.SetInputWeight(i + 1, w);
+                if (w > maxWeight)
+                    maxWeight = w;
+            }
+            output.SetWeight(maxWeight > 0f ? 1f : 0f);
         }
 
         private void TrySpawnProp(PlayerControllerB player)
