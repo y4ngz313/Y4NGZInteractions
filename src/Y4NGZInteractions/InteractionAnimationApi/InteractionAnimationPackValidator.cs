@@ -39,18 +39,21 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             string interactionId,
             InteractionAnimationPresentationKind presentationKind,
             string manifestJson,
-            InteractionAnimationManifest manifest)
+            InteractionAnimationManifest manifest,
+            RuntimeOverlayPayload runtimeOverlay = null)
         {
             InteractionId = interactionId;
             PresentationKind = presentationKind;
             ManifestJson = manifestJson;
             Manifest = manifest;
+            RuntimeOverlay = runtimeOverlay;
         }
 
         internal string InteractionId { get; }
         internal InteractionAnimationPresentationKind PresentationKind { get; }
         internal string ManifestJson { get; }
         internal InteractionAnimationManifest Manifest { get; }
+        internal RuntimeOverlayPayload RuntimeOverlay { get; }
 
         internal InteractionAnimationDefinition CreateDefinition()
         {
@@ -122,11 +125,17 @@ namespace Y4NGZInteractions.InteractionAnimationApi
 
             RequireValue(definition.InteractionId, path + ".InteractionId",
                 "interaction_id_empty", issues);
+            if (definition.PresentationKind == InteractionAnimationPresentationKind.PlayableOverlay)
+            {
+                AddError(issues, "presentation_kind_requires_runtime_pack", path + ".PresentationKind",
+                    "PlayableOverlay interactions are registered through TryRegisterRuntimePack or TryPlayClip.");
+                return;
+            }
             if (!Enum.IsDefined(typeof(InteractionAnimationPresentationKind),
                     definition.PresentationKind))
             {
                 AddError(issues, "presentation_kind_invalid", path + ".PresentationKind",
-                    "Only BodyWorld and DedicatedLocalViewmodel are supported.");
+                    "Only BodyWorld and DedicatedLocalViewmodel are supported for JSON packs.");
             }
 
             InteractionAnimationValidationReport manifestReport =

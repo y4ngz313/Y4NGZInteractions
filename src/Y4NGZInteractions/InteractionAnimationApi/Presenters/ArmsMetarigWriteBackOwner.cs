@@ -37,10 +37,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             string[] unkeyedStanding =
             {
                 "Walk", "Walk 0", "WalkSideways", "WalkHindered", "LimpWalk", "Sprint",
-                "Jump", "FallNoJump", "JumpLand", "ClimbLadder", "PushLever",
+                "Jump", "FallNoJump", "JumpLand",
             };
             for (int i = 0; i < unkeyedStanding.Length; i++)
                 kinds[Animator.StringToHash(unkeyedStanding[i])] = ArmsMetarigStateKind.UnkeyedStanding;
+            // ClimbLadder and PushLever stay Unknown (matching MetarigRootWriteBackOwner) so we
+            // never overwrite ladder or lever metarig height.
             return kinds;
         }
 
@@ -48,6 +50,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private static bool tickFaultLogged;
 
         internal static void LateUpdateTick()
+        {
+            LateUpdateTick("late");
+        }
+
+        internal static void LateUpdateTick(string phase)
         {
             try
             {
@@ -59,7 +66,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     : null;
                 if (player == null && StartOfRound.Instance != null)
                     player = StartOfRound.Instance.localPlayerController;
-                if (player == null || player.isPlayerDead)
+                if (player == null || player.isPlayerDead ||
+                    player.isClimbingLadder || player.inSpecialInteractAnimation)
                     return;
 
                 Animator animator = player.playerBodyAnimator;

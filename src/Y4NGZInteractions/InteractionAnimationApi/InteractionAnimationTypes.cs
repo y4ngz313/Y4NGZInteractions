@@ -14,7 +14,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         DedicatedLocalViewmodel,
 
         /// <summary>Plays an authored controller on a player's Lethal Company body animator.</summary>
-        BodyWorld
+        BodyWorld,
+
+        /// <summary>
+        /// Layers one or more clips directly onto <c>playerBodyAnimator</c> via a Unity
+        /// <c>PlayableGraph</c> without replacing <c>runtimeAnimatorController</c>. Can coexist
+        /// with a <see cref="DedicatedLocalViewmodel"/> on the local player.
+        /// </summary>
+        PlayableOverlay
     }
 
     /// <summary>Controls how a start request handles an occupied presentation resource.</summary>
@@ -24,7 +31,39 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         RejectIfBusy,
 
         /// <summary>Replaces conflicting interactions after the new request passes preflight.</summary>
-        InterruptExisting
+        InterruptExisting,
+
+        /// <summary>
+        /// Preempts conflicting interactions whose priority is less than or equal to the new
+        /// request's priority, suspending incumbents that opted into
+        /// <see cref="InteractionAnimationRequest.SuspendWhenPreempted"/> so they resume
+        /// automatically when the preemptor finishes. Rejects if any conflict has strictly
+        /// higher priority.
+        /// </summary>
+        PreemptByPriority
+    }
+
+    /// <summary>
+    /// Priority tier used by <see cref="InteractionAnimationConflictPolicy.PreemptByPriority"/>
+    /// and external body claims (<see cref="LCInteractionAnimationAPI.TryClaimPlayerBody"/>).
+    /// Higher values preempt lower values.
+    /// </summary>
+    public enum InteractionAnimationPriority
+    {
+        /// <summary>Low-priority ambient gestures, pings, or walkie poses.</summary>
+        AmbientGesture = 100,
+
+        /// <summary>Persistent held-item / weapon poses that yield to stations, movement, and actions.</summary>
+        HeldItem = 200,
+
+        /// <summary>Short active item or ability actions (throws, tablets, punches).</summary>
+        AbilityAction = 300,
+
+        /// <summary>Interactive stations, vehicles, slides, mantles, and ladders.</summary>
+        StationOrMovement = 400,
+
+        /// <summary>Enemy grabs, finishers, possession, and cutscenes.</summary>
+        EnemyOrCutscene = 500
     }
 
     /// <summary>Describes why an interaction session ended.</summary>
@@ -118,6 +157,98 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         }
     }
 
+    /// <summary>An opaque identifier for an external player-body ownership claim.</summary>
+    public readonly struct InteractionBodyClaimHandle : IEquatable<InteractionBodyClaimHandle>
+    {
+        private readonly Guid value;
+
+        private InteractionBodyClaimHandle(Guid value)
+        {
+            this.value = value;
+        }
+
+        /// <summary>Gets the invalid claim handle value.</summary>
+        public static InteractionBodyClaimHandle Empty =>
+            new InteractionBodyClaimHandle(Guid.Empty);
+
+        internal static InteractionBodyClaimHandle NewHandle()
+        {
+            return new InteractionBodyClaimHandle(Guid.NewGuid());
+        }
+
+        /// <summary>Gets whether this value identifies a live or previously issued claim.</summary>
+        public bool IsValid => value != Guid.Empty;
+
+        /// <inheritdoc />
+        public bool Equals(InteractionBodyClaimHandle other) => value.Equals(other.value);
+
+        /// <inheritdoc />
+        public override bool Equals(object obj) =>
+            obj is InteractionBodyClaimHandle other && Equals(other);
+
+        /// <inheritdoc />
+        public override int GetHashCode() => value.GetHashCode();
+
+        /// <inheritdoc />
+        public override string ToString() => value.ToString();
+
+        /// <summary>Compares two claim handles for equality.</summary>
+        public static bool operator ==(
+            InteractionBodyClaimHandle left,
+            InteractionBodyClaimHandle right) => left.Equals(right);
+
+        /// <summary>Compares two claim handles for inequality.</summary>
+        public static bool operator !=(
+            InteractionBodyClaimHandle left,
+            InteractionBodyClaimHandle right) => !left.Equals(right);
+    }
+
+    /// <summary>Read-only metadata describing an active or suspended interaction session.</summary>
+    public readonly struct InteractionAnimationSessionInfo
+    {
+        internal InteractionAnimationSessionInfo(
+            InteractionAnimationHandle handle,
+            PlayerControllerB player,
+            string packId,
+            string interactionId,
+            InteractionAnimationPresentationKind presentationKind,
+            InteractionAnimationPriority priority,
+            bool isSuspended)
+        {
+            Handle = handle;
+            Player = player;
+            PackId = packId ?? string.Empty;
+            InteractionId = interactionId ?? string.Empty;
+            PresentationKind = presentationKind;
+            Priority = priority;
+            IsSuspended = isSuspended;
+        }
+
+        /// <summary>Gets the session handle.</summary>
+        public InteractionAnimationHandle Handle { get; }
+
+        /// <summary>Gets the player presented by this session.</summary>
+        public PlayerControllerB Player { get; }
+
+        /// <summary>Gets the owning pack identifier.</summary>
+        public string PackId { get; }
+
+        /// <summary>Gets the interaction identifier within its pack.</summary>
+        public string InteractionId { get; }
+
+        /// <summary>Gets the presentation kind of the session.</summary>
+        public InteractionAnimationPresentationKind PresentationKind { get; }
+
+        /// <summary>Gets the priority tier assigned to the session.</summary>
+        public InteractionAnimationPriority Priority { get; }
+
+        /// <summary>
+        /// Gets whether the session is currently suspended (waiting for a preemptor, body claim,
+        /// or vanilla blocker to clear before resuming automatically).
+        /// </summary>
+        public bool IsSuspended { get; }
+    }
+
     /// <summary>Describes a versioned set of consumer-owned interactions.</summary>
     public sealed class InteractionAnimationPackDefinition
     {
@@ -164,6 +295,27 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         /// <summary>Gets or sets the busy-resource policy. The default is rejection.</summary>
         public InteractionAnimationConflictPolicy ConflictPolicy { get; set; } =
             InteractionAnimationConflictPolicy.RejectIfBusy;
+
+        /// <summary>
+        /// Gets or sets the session's priority tier for
+        /// <see cref="InteractionAnimationConflictPolicy.PreemptByPriority"/> and external body
+        /// claims. Defaults to <see cref="InteractionAnimationPriority.AbilityAction"/>.
+        /// </summary>
+        public InteractionAnimationPriority Priority { get; set; } =
+            InteractionAnimationPriority.AbilityAction;
+
+        /// <summary>
+        /// When true, preempting this session via a higher-priority session, external body claim,
+        /// or temporary vanilla state (ladder, special animation, vehicle, emote) suspends it and
+        /// resumes it automatically after <see cref="ResumeSettleSeconds"/> instead of terminating it.
+        /// </summary>
+        public bool SuspendWhenPreempted { get; set; }
+
+        /// <summary>
+        /// Seconds to wait after a preemptor or vanilla blocker clears before resuming a suspended
+        /// session. Defaults to 0.25 seconds.
+        /// </summary>
+        public float ResumeSettleSeconds { get; set; } = 0.25f;
     }
 
     /// <summary>Identifies the severity of one validation issue.</summary>
@@ -334,7 +486,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             InteractionAnimationDefinition definition,
             InteractionAnimationManifest manifest,
             string assetRootPath,
-            ManualLogSource logger)
+            ManualLogSource logger,
+            RuntimeOverlayPayload runtimeOverlay = null)
         {
             Handle = handle;
             Request = request;
@@ -342,6 +495,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             Manifest = manifest;
             AssetRootPath = assetRootPath ?? string.Empty;
             Logger = logger;
+            RuntimeOverlay = runtimeOverlay;
         }
 
         internal InteractionAnimationHandle Handle { get; }
@@ -350,5 +504,6 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         internal InteractionAnimationManifest Manifest { get; }
         internal string AssetRootPath { get; }
         internal ManualLogSource Logger { get; }
+        internal RuntimeOverlayPayload RuntimeOverlay { get; }
     }
 }

@@ -25,12 +25,21 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             bodyOwnershipValidator;
         private readonly Func<InteractionAnimationContext, IInteractionPresenter,
             InteractionAnimationSession> sessionFactory;
+        private readonly Func<PlayerControllerB, VanillaPlayerStateSnapshot?> vanillaStateReader;
         private readonly Dictionary<string, RegisteredPackSnapshot> packs =
             new Dictionary<string, RegisteredPackSnapshot>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<InteractionAnimationHandle, InteractionAnimationSession>
             activeSessions =
                 new Dictionary<InteractionAnimationHandle, InteractionAnimationSession>();
+        private readonly Dictionary<InteractionAnimationHandle, ParkedSessionEntry>
+            parkedSessions =
+                new Dictionary<InteractionAnimationHandle, ParkedSessionEntry>();
+        private readonly Dictionary<InteractionBodyClaimHandle, BodyClaimRecord>
+            bodyClaims =
+                new Dictionary<InteractionBodyClaimHandle, BodyClaimRecord>();
         private readonly List<InteractionAnimationHandle> tickHandleBuffer =
+            new List<InteractionAnimationHandle>();
+        private readonly List<InteractionAnimationHandle> parkedHandleBuffer =
             new List<InteractionAnimationHandle>();
         private readonly List<InteractionAnimationSession> postAnimationSessionBuffer =
             new List<InteractionAnimationSession>();
@@ -47,7 +56,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             InteractionAnimationBodyOwnershipValidator bodyOwnershipValidator = null,
             Func<InteractionAnimationContext, IInteractionPresenter,
                 InteractionAnimationSession> sessionFactory = null,
-            Action<bool> postAnimationRunnerSwitch = null)
+            Action<bool> postAnimationRunnerSwitch = null,
+            Func<PlayerControllerB, VanillaPlayerStateSnapshot?> vanillaStateReader = null)
         {
             this.logger = logger;
             this.presenterFactory = presenterFactory ?? CreateDefaultPresenter;
@@ -58,6 +68,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 ((context, presenter) => new InteractionAnimationSession(context, presenter));
             this.postAnimationRunnerSwitch =
                 postAnimationRunnerSwitch ?? PostAnimationCallbackRunner.SetRunning;
+            this.vanillaStateReader = vanillaStateReader;
         }
 
         internal bool TryRegisterInteractionPack(
@@ -86,6 +97,138 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             return true;
         }
 
+        internal bool TryRegisterRuntimePack(
+            RuntimeInteractionPackDefinition pack,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (pack == null)
+            {
+                reason = "pack_null";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(pack.PackId))
+            {
+                reason = "pack_id_empty";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(pack.Version))
+            {
+                reason = "pack_version_empty";
+                return false;
+            }
+            if (packs.ContainsKey(pack.PackId))
+            {
+                reason = "pack_already_registered";
+                return false;
+            }
+            if (pack.Entries == null || pack.Entries.Length == 0)
+            {
+                reason = "pack_interactions_empty";
+                return false;
+            }
+
+            var interactions = new Dictionary<string, RegisteredInteractionSnapshot>(
+                StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < pack.Entries.Length; i++)
+            {
+                RuntimeInteractionEntry entry = pack.Entries[i];
+                if (entry == null || string.IsNullOrWhiteSpace(entry.InteractionId))
+                {
+                    reason = "interaction_id_empty";
+                    return false;
+                }
+                if (interactions.ContainsKey(entry.InteractionId))
+                {
+                    reason = "interaction_id_duplicate";
+                    return false;
+                }
+                if (entry.PresentationKind != InteractionAnimationPresentationKind.PlayableOverlay ||
+                    entry.OverlayPayload == null)
+                {
+                    reason = "runtime_pack_overlay_payload_missing";
+                    return false;
+                }
+
+                var syntheticManifest = new InteractionAnimationManifest
+                {
+                    schemaVersion = 2,
+                    interactionId = entry.InteractionId,
+                    durationSeconds = entry.OverlayPayload.DurationSeconds
+                };
+                interactions.Add(
+                    entry.InteractionId,
+                    new RegisteredInteractionSnapshot(
+                        entry.InteractionId,
+                        entry.PresentationKind,
+                        string.Empty,
+                        syntheticManifest,
+                        entry.OverlayPayload));
+            }
+
+            packs.Add(pack.PackId, new RegisteredPackSnapshot(
+                pack.PackId, pack.Version, string.Empty, interactions));
+            return true;
+        }
+
+        internal bool TryPlayClip(
+            PlayerControllerB player,
+            PlayClipOptions options,
+            out InteractionAnimationHandle handle,
+            out string reason)
+        {
+            handle = InteractionAnimationHandle.Empty;
+            reason = string.Empty;
+            if (ReferenceEquals(player, null))
+            {
+                reason = "request_player_missing";
+                return false;
+            }
+            if (options == null)
+            {
+                reason = "play_clip_options_null";
+                return false;
+            }
+            RuntimeOverlayPayload payload = options.ToPayload();
+            if (payload.Clips == null || payload.Clips.Length == 0)
+            {
+                reason = "playable_overlay.clips_missing";
+                return false;
+            }
+
+            string inlinePackId = "y4ngz.inline.clip";
+            string inlineInteractionId = "clip";
+            var requestSnapshot = new InteractionAnimationRequest
+            {
+                Player = player,
+                PackId = inlinePackId,
+                InteractionId = inlineInteractionId,
+                ConflictPolicy = options.ConflictPolicy,
+                Priority = options.Priority,
+                SuspendWhenPreempted = options.SuspendWhenPreempted,
+                ResumeSettleSeconds = options.ResumeSettleSeconds
+            };
+            var syntheticManifest = new InteractionAnimationManifest
+            {
+                schemaVersion = 2,
+                interactionId = inlineInteractionId,
+                durationSeconds = payload.DurationSeconds
+            };
+            var definition = new RegisteredInteractionSnapshot(
+                inlineInteractionId,
+                InteractionAnimationPresentationKind.PlayableOverlay,
+                string.Empty,
+                syntheticManifest,
+                payload);
+            return TryStartResolvedInteraction(
+                requestSnapshot,
+                inlinePackId,
+                string.Empty,
+                definition,
+                out handle,
+                out reason);
+        }
+
         internal bool TryStartInteraction(
             InteractionAnimationRequest request,
             out InteractionAnimationHandle handle,
@@ -96,6 +239,25 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                     out RegisteredInteractionSnapshot definition, out reason))
                 return false;
 
+            return TryStartResolvedInteraction(
+                request,
+                pack.PackId,
+                pack.AssetRootPath,
+                definition,
+                out handle,
+                out reason);
+        }
+
+        private bool TryStartResolvedInteraction(
+            InteractionAnimationRequest request,
+            string packId,
+            string assetRootPath,
+            RegisteredInteractionSnapshot definition,
+            out InteractionAnimationHandle handle,
+            out string reason)
+        {
+            handle = InteractionAnimationHandle.Empty;
+
             PlayerControllerB localPlayer = ResolveLocalPlayer();
             bool isLocal = ReferenceEquals(request.Player, localPlayer);
             if (definition.PresentationKind ==
@@ -105,12 +267,32 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 return false;
             }
 
+            if (TryGetBlockingBodyClaim(
+                    request.Player,
+                    request.Priority,
+                    request.ConflictPolicy,
+                    out string claimOwner))
+            {
+                reason = "player_body_claimed:" + claimOwner;
+                return false;
+            }
+
             InteractionAnimationResourceClaim[] claims = BuildClaims(
                 request.Player, definition.PresentationKind, isLocal);
+            InteractionAnimationConflictPolicy leasePolicy =
+                request.ConflictPolicy == InteractionAnimationConflictPolicy.RejectIfBusy
+                    ? InteractionAnimationConflictPolicy.RejectIfBusy
+                    : InteractionAnimationConflictPolicy.InterruptExisting;
             if (!leases.TryPlanAcquisition(
-                    claims, request.ConflictPolicy,
+                    claims, leasePolicy,
                     out InteractionAnimationHandle[] conflicts, out reason))
                 return false;
+            if (request.ConflictPolicy == InteractionAnimationConflictPolicy.PreemptByPriority &&
+                HasHigherPriorityConflict(conflicts, request.Priority))
+            {
+                reason = "interaction_resource_busy";
+                return false;
+            }
             if (!bodyOwnershipValidator(
                     request.Player, definition.PresentationKind, conflicts, out reason))
                 return false;
@@ -119,17 +301,21 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             var requestSnapshot = new InteractionAnimationRequest
             {
                 Player = request.Player,
-                PackId = pack.PackId,
+                PackId = packId,
                 InteractionId = definition.InteractionId,
-                ConflictPolicy = request.ConflictPolicy
+                ConflictPolicy = request.ConflictPolicy,
+                Priority = request.Priority,
+                SuspendWhenPreempted = request.SuspendWhenPreempted,
+                ResumeSettleSeconds = request.ResumeSettleSeconds
             };
             var context = new InteractionAnimationContext(
                 handle,
                 requestSnapshot,
                 definition.CreateDefinition(),
                 definition.Manifest,
-                pack.AssetRootPath,
-                logger);
+                assetRootPath,
+                logger,
+                definition.RuntimeOverlay);
             IInteractionPresenter presenter = CreatePresenter(definition.PresentationKind);
             InteractionAnimationSession session = sessionFactory(context, presenter);
             if (!session.TryPreflight(out reason))
@@ -142,32 +328,39 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             if (conflicts.Length > 0 &&
                 !TrySuspendConflicts(conflicts, out suspended, out reason))
             {
+                session.AbortPreflight();
                 handle = InteractionAnimationHandle.Empty;
                 return false;
             }
 
             if (!leases.TryAcquire(handle, claims, out reason))
             {
+                session.AbortPreflight();
                 ResumeConflicts(suspended);
                 handle = InteractionAnimationHandle.Empty;
                 return false;
             }
             if (!session.TryStart(out reason))
             {
+                session.AbortPreflight();
                 leases.Release(handle);
                 ResumeConflicts(suspended);
                 handle = InteractionAnimationHandle.Empty;
                 return false;
             }
 
-            FinalizeConflicts(suspended);
+            // Register the challenger BEFORE firing InteractionEnded on finalized incumbents so
+            // any re-entrant subscriber inspecting active sessions sees consistent state.
             session.StartSequence = ++nextStartSequence;
             activeSessions.Add(handle, session);
+            FinalizeOrParkConflicts(
+                suspended,
+                allowParking: request.ConflictPolicy == InteractionAnimationConflictPolicy.PreemptByPriority);
             if (InteractionAnimationApiRestoreDiagnostics.InteractionTelemetryLoggerEnabled)
             {
                 logger?.LogInfo(
                     "[LCInteractionAnimationAPI] interaction.started: " +
-                    $"handle={handle} pack='{pack.PackId}' interaction='{definition.InteractionId}' " +
+                    $"handle={handle} pack='{packId}' interaction='{definition.InteractionId}' " +
                     $"presentation='{definition.PresentationKind}'.");
             }
             return true;
@@ -206,6 +399,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             InteractionAnimationHandle handle,
             InteractionAnimationStopReason reason)
         {
+            if (parkedSessions.TryGetValue(handle, out ParkedSessionEntry parked))
+            {
+                parkedSessions.Remove(handle);
+                if (parked.Session.TryFinalizeSuspended())
+                    NotifyEnded(parked.Session, reason);
+                return true;
+            }
+
             if (!activeSessions.TryGetValue(handle, out InteractionAnimationSession session))
                 return false;
             if (!session.TryStopAndRestore(reason))
@@ -221,6 +422,221 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                     $"handle={handle} reason='{reason}'.");
             }
             return true;
+        }
+
+        internal bool TryGetInteractionInfo(
+            InteractionAnimationHandle handle,
+            out InteractionAnimationSessionInfo info)
+        {
+            if (activeSessions.TryGetValue(handle, out InteractionAnimationSession active))
+            {
+                info = active.CreateSessionInfo();
+                return true;
+            }
+            if (parkedSessions.TryGetValue(handle, out ParkedSessionEntry parked))
+            {
+                info = parked.Session.CreateSessionInfo();
+                return true;
+            }
+            info = default;
+            return false;
+        }
+
+        internal bool TryStopInteractionsForPlayer(
+            PlayerControllerB player,
+            InteractionAnimationStopReason reason,
+            InteractionAnimationPriority maxPriorityToStop)
+        {
+            if (ReferenceEquals(player, null))
+                return false;
+
+            var toStop = new List<InteractionAnimationHandle>();
+            foreach (KeyValuePair<InteractionAnimationHandle, InteractionAnimationSession> pair
+                     in activeSessions)
+            {
+                if (ReferenceEquals(pair.Value.Player, player) &&
+                    pair.Value.Priority <= maxPriorityToStop)
+                {
+                    toStop.Add(pair.Key);
+                }
+            }
+            foreach (KeyValuePair<InteractionAnimationHandle, ParkedSessionEntry> pair
+                     in parkedSessions)
+            {
+                if (ReferenceEquals(pair.Value.Session.Player, player) &&
+                    pair.Value.Session.Priority <= maxPriorityToStop)
+                {
+                    toStop.Add(pair.Key);
+                }
+            }
+
+            bool stoppedAny = false;
+            for (int i = 0; i < toStop.Count; i++)
+            {
+                if (TryStopInteraction(toStop[i], reason))
+                    stoppedAny = true;
+            }
+            return stoppedAny;
+        }
+
+        internal bool TryClaimPlayerBody(
+            PlayerControllerB player,
+            string ownerId,
+            InteractionAnimationPriority priority,
+            out InteractionBodyClaimHandle claimHandle,
+            out string reason)
+        {
+            claimHandle = InteractionBodyClaimHandle.Empty;
+            reason = string.Empty;
+            if (ReferenceEquals(player, null))
+            {
+                reason = "claim_player_missing";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(ownerId))
+            {
+                reason = "claim_owner_id_empty";
+                return false;
+            }
+
+            var toPreempt = new List<InteractionAnimationSession>();
+            foreach (InteractionAnimationSession session in activeSessions.Values)
+            {
+                if (!session.IsActive || !ReferenceEquals(session.Player, player))
+                    continue;
+                if (session.Priority > priority)
+                {
+                    reason = "player_body_owned_higher_priority";
+                    return false;
+                }
+                toPreempt.Add(session);
+            }
+
+            for (int i = 0; i < toPreempt.Count; i++)
+            {
+                InteractionAnimationSession session = toPreempt[i];
+                if (session.SuspendWhenPreempted)
+                    ParkActiveSession(session);
+                else
+                    TryStopInteraction(session.Handle, InteractionAnimationStopReason.Interrupted);
+            }
+
+            claimHandle = InteractionBodyClaimHandle.NewHandle();
+            bodyClaims.Add(claimHandle, new BodyClaimRecord(claimHandle, player, ownerId.Trim(), priority));
+            if (InteractionAnimationApiRestoreDiagnostics.InteractionTelemetryLoggerEnabled)
+            {
+                logger?.LogInfo(
+                    "[LCInteractionAnimationAPI] body.claimed: " +
+                    $"claim={claimHandle} owner='{ownerId.Trim()}' priority='{priority}' preempted={toPreempt.Count}.");
+            }
+            return true;
+        }
+
+        internal bool TryReleasePlayerBody(InteractionBodyClaimHandle claimHandle)
+        {
+            if (!claimHandle.IsValid || !bodyClaims.TryGetValue(claimHandle, out BodyClaimRecord record))
+                return false;
+            bodyClaims.Remove(claimHandle);
+            ResetParkedSettleForPlayer(record.Player);
+            if (InteractionAnimationApiRestoreDiagnostics.InteractionTelemetryLoggerEnabled)
+            {
+                logger?.LogInfo(
+                    "[LCInteractionAnimationAPI] body.released: " +
+                    $"claim={claimHandle} owner='{record.OwnerId}'.");
+            }
+            return true;
+        }
+
+        internal bool IsPlayerBodyClaimed(PlayerControllerB player, out string ownerId)
+        {
+            ownerId = string.Empty;
+            if (ReferenceEquals(player, null))
+                return false;
+            InteractionAnimationPriority highest = (InteractionAnimationPriority)(-1);
+            bool found = false;
+            foreach (BodyClaimRecord claim in bodyClaims.Values)
+            {
+                if (!ReferenceEquals(claim.Player, player))
+                    continue;
+                if (!found || claim.Priority > highest)
+                {
+                    highest = claim.Priority;
+                    ownerId = claim.OwnerId;
+                    found = true;
+                }
+            }
+            return found;
+        }
+
+        internal bool TrySetOverlayClipTime(
+            InteractionAnimationHandle handle,
+            int layerIndex,
+            float clipSeconds)
+        {
+            return activeSessions.TryGetValue(handle, out InteractionAnimationSession session) &&
+                session.TrySetOverlayClipTime(layerIndex, clipSeconds);
+        }
+
+        internal bool TrySetOverlayLayerWeight(
+            InteractionAnimationHandle handle,
+            int layerIndex,
+            float weight)
+        {
+            return activeSessions.TryGetValue(handle, out InteractionAnimationSession session) &&
+                session.TrySetOverlayLayerWeight(layerIndex, weight);
+        }
+
+        internal bool TrySetInteractionPlaybackSpeed(InteractionAnimationHandle handle, float speed)
+        {
+            return activeSessions.TryGetValue(handle, out InteractionAnimationSession session) &&
+                session.TrySetPlaybackSpeed(speed);
+        }
+
+        internal bool TryGetSpawnedProp(
+            InteractionAnimationHandle handle,
+            out Transform firstPersonProp,
+            out Transform bodyProp)
+        {
+            firstPersonProp = null;
+            bodyProp = null;
+            return activeSessions.TryGetValue(handle, out InteractionAnimationSession session) &&
+                session.TryGetSpawnedProp(out firstPersonProp, out bodyProp);
+        }
+
+        internal bool TryGetViewmodelRoot(
+            InteractionAnimationHandle handle,
+            out Transform viewmodelRoot)
+        {
+            viewmodelRoot = null;
+            return activeSessions.TryGetValue(handle, out InteractionAnimationSession session) &&
+                session.TryGetViewmodelRoot(out viewmodelRoot);
+        }
+
+        internal void NotifyVanillaSpecialAnimationEntering(PlayerControllerB player, bool isLadder)
+        {
+            if (ReferenceEquals(player, null) || activeSessions.Count == 0)
+                return;
+
+            var toYield = new List<InteractionAnimationSession>();
+            foreach (InteractionAnimationSession session in activeSessions.Values)
+            {
+                if (!session.IsActive || !ReferenceEquals(session.Player, player))
+                    continue;
+                if (!isLadder && !session.StopOnVanillaSpecialAnimation)
+                    continue;
+                if (!isLadder && session.Priority >= InteractionAnimationPriority.EnemyOrCutscene)
+                    continue;
+                toYield.Add(session);
+            }
+
+            for (int i = 0; i < toYield.Count; i++)
+            {
+                InteractionAnimationSession session = toYield[i];
+                if (session.SuspendWhenPreempted)
+                    ParkActiveSession(session);
+                else
+                    TryStopInteraction(session.Handle, InteractionAnimationStopReason.Interrupted);
+            }
         }
 
         internal bool IsInteractionActive(InteractionAnimationHandle handle)
@@ -287,7 +703,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         {
             if (!activeSessions.TryGetValue(handle, out InteractionAnimationSession session) ||
                 !session.IsActive ||
-                session.PresentationKind != InteractionAnimationPresentationKind.BodyWorld)
+                (session.PresentationKind != InteractionAnimationPresentationKind.BodyWorld &&
+                 session.PresentationKind != InteractionAnimationPresentationKind.PlayableOverlay))
                 return false;
             session.PostAnimationCallback = callback;
             RefreshPostAnimationRunner();
@@ -339,28 +756,57 @@ namespace Y4NGZInteractions.InteractionAnimationApi
 
         internal void Tick(float deltaTime)
         {
-            if (activeSessions.Count == 0)
-                return;
             // Not re-entrant: Tick is only called from InteractionRuntimeHost.LateUpdate; a nested Tick would clear this buffer.
-            tickHandleBuffer.Clear();
-            foreach (InteractionAnimationHandle key in activeSessions.Keys)
-                tickHandleBuffer.Add(key);
-            try
-            {
-                for (int i = 0; i < tickHandleBuffer.Count; i++)
-                {
-                    InteractionAnimationHandle handle = tickHandleBuffer[i];
-                    if (!activeSessions.TryGetValue(handle, out InteractionAnimationSession session))
-                        continue;
-                    InteractionAnimationStopReason? reason = session.Tick(deltaTime);
-                    if (reason.HasValue)
-                        TryStopInteraction(handle, reason.Value);
-                }
-            }
-            finally
+            if (activeSessions.Count > 0)
             {
                 tickHandleBuffer.Clear();
+                foreach (InteractionAnimationHandle key in activeSessions.Keys)
+                    tickHandleBuffer.Add(key);
+                try
+                {
+                    for (int i = 0; i < tickHandleBuffer.Count; i++)
+                    {
+                        InteractionAnimationHandle handle = tickHandleBuffer[i];
+                        if (!activeSessions.TryGetValue(handle, out InteractionAnimationSession session))
+                            continue;
+
+                        if (TryReadVanillaPlayerState(session.Player, out VanillaPlayerStateSnapshot vanillaState))
+                        {
+                            VanillaPlayerStateAction action = VanillaPlayerStatePolicy.Evaluate(
+                                vanillaState,
+                                session.StopOnVanillaSpecialAnimation,
+                                session.SuspendWhenPreempted,
+                                session.Priority,
+                                out _);
+                            if (action == VanillaPlayerStateAction.StopPlayerDied)
+                            {
+                                TryStopInteraction(handle, InteractionAnimationStopReason.PlayerDied);
+                                continue;
+                            }
+                            if (action == VanillaPlayerStateAction.StopInterrupted)
+                            {
+                                TryStopInteraction(handle, InteractionAnimationStopReason.Interrupted);
+                                continue;
+                            }
+                            if (action == VanillaPlayerStateAction.Suspend)
+                            {
+                                ParkActiveSession(session);
+                                continue;
+                            }
+                        }
+
+                        InteractionAnimationStopReason? reason = session.Tick(deltaTime);
+                        if (reason.HasValue)
+                            TryStopInteraction(handle, reason.Value);
+                    }
+                }
+                finally
+                {
+                    tickHandleBuffer.Clear();
+                }
             }
+
+            TickParkedSessions(deltaTime);
         }
 
         internal void Shutdown()
@@ -368,9 +814,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             InteractionAnimationHandle[] handles = activeSessions.Keys.ToArray();
             for (int i = 0; i < handles.Length; i++)
                 TryStopInteraction(handles[i], InteractionAnimationStopReason.Shutdown);
+            InteractionAnimationHandle[] parkedHandles = parkedSessions.Keys.ToArray();
+            for (int i = 0; i < parkedHandles.Length; i++)
+                TryStopInteraction(parkedHandles[i], InteractionAnimationStopReason.Shutdown);
             foreach (InteractionAnimationSession session in activeSessions.Values)
                 session.PostAnimationCallback = null;
             RefreshPostAnimationRunner();
+            bodyClaims.Clear();
+            parkedSessions.Clear();
             leases.Clear();
             packs.Clear();
         }
@@ -453,12 +904,28 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 reason = "expected_player_animator_controller_missing";
                 return false;
             }
-            if (animator.runtimeAnimatorController != expected)
+            if (!ControllerMatchesExpectedVanilla(animator.runtimeAnimatorController, expected))
             {
                 reason = "player_animator_owned_externally";
                 return false;
             }
             return true;
+        }
+
+        internal static bool ControllerMatchesExpectedVanilla(
+            RuntimeAnimatorController current,
+            RuntimeAnimatorController expected)
+        {
+            if (current == expected)
+                return true;
+            // Accept third-party AnimatorOverrideControllers wrapping vanilla's controller
+            // (e.g. TooManyEmotes / MoreEmotes) so BodyWorld is not permanently blocked.
+            if (current is AnimatorOverrideController overrideController &&
+                overrideController.runtimeAnimatorController == expected)
+            {
+                return true;
+            }
+            return false;
         }
 
         private bool TrySuspendConflicts(
@@ -522,15 +989,257 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             }
         }
 
-        private void FinalizeConflicts(InteractionAnimationSession[] sessions)
+        private void FinalizeOrParkConflicts(
+            InteractionAnimationSession[] sessions,
+            bool allowParking)
         {
             for (int i = 0; i < sessions.Length; i++)
             {
                 InteractionAnimationSession session = sessions[i];
                 RemoveActiveSession(session.Handle);
+                if (allowParking && session.SuspendWhenPreempted && session.IsSuspended)
+                {
+                    parkedSessions[session.Handle] = new ParkedSessionEntry(
+                        session, session.ResumeSettleSeconds);
+                    continue;
+                }
                 if (session.TryFinalizeSuspended())
                     NotifyEnded(session, InteractionAnimationStopReason.Interrupted);
             }
+        }
+
+        private void ParkActiveSession(InteractionAnimationSession session)
+        {
+            if (session == null || !activeSessions.ContainsKey(session.Handle))
+                return;
+
+            if (!session.TrySuspend(out _))
+            {
+                leases.Release(session.Handle);
+                RemoveActiveSession(session.Handle);
+                session.TryStopAndRestore(InteractionAnimationStopReason.PresenterFailure);
+                NotifyEnded(session, InteractionAnimationStopReason.PresenterFailure);
+                return;
+            }
+
+            leases.Release(session.Handle);
+            RemoveActiveSession(session.Handle);
+            parkedSessions[session.Handle] = new ParkedSessionEntry(
+                session, session.ResumeSettleSeconds);
+        }
+
+        private void TickParkedSessions(float deltaTime)
+        {
+            if (parkedSessions.Count == 0)
+                return;
+
+            float step = deltaTime > 0f && !float.IsNaN(deltaTime) && !float.IsInfinity(deltaTime)
+                ? deltaTime
+                : 0f;
+            parkedHandleBuffer.Clear();
+            foreach (InteractionAnimationHandle key in parkedSessions.Keys)
+                parkedHandleBuffer.Add(key);
+
+            try
+            {
+                for (int i = 0; i < parkedHandleBuffer.Count; i++)
+                {
+                    InteractionAnimationHandle handle = parkedHandleBuffer[i];
+                    if (!parkedSessions.TryGetValue(handle, out ParkedSessionEntry entry))
+                        continue;
+                    InteractionAnimationSession session = entry.Session;
+
+                    InteractionAnimationStopReason? invalidation = session.CheckInvalidation();
+                    if (invalidation.HasValue)
+                    {
+                        parkedSessions.Remove(handle);
+                        if (session.TryFinalizeSuspended())
+                            NotifyEnded(session, invalidation.Value);
+                        continue;
+                    }
+
+                    bool blockedByVanilla = false;
+                    if (TryReadVanillaPlayerState(session.Player, out VanillaPlayerStateSnapshot vanillaState))
+                    {
+                        VanillaPlayerStateAction action = VanillaPlayerStatePolicy.Evaluate(
+                            vanillaState,
+                            session.StopOnVanillaSpecialAnimation,
+                            suspendWhenPreempted: true,
+                            session.Priority,
+                            out _);
+                        if (action == VanillaPlayerStateAction.StopPlayerDied)
+                        {
+                            parkedSessions.Remove(handle);
+                            if (session.TryFinalizeSuspended())
+                                NotifyEnded(session, InteractionAnimationStopReason.PlayerDied);
+                            continue;
+                        }
+                        blockedByVanilla = action != VanillaPlayerStateAction.Continue;
+                    }
+
+                    bool isLocal = ReferenceEquals(session.Player, ResolveLocalPlayer());
+                    InteractionAnimationResourceClaim[] claims = BuildClaims(
+                        session.Player, session.PresentationKind, isLocal);
+                    bool blockedByClaim = TryGetBlockingBodyClaim(
+                        session.Player,
+                        session.Priority,
+                        InteractionAnimationConflictPolicy.RejectIfBusy,
+                        out _);
+                    bool blockedByLease = !leases.TryPlanAcquisition(
+                        claims,
+                        InteractionAnimationConflictPolicy.RejectIfBusy,
+                        out _,
+                        out _);
+
+                    if (blockedByVanilla || blockedByClaim || blockedByLease)
+                    {
+                        entry.SettleRemainingSeconds = session.ResumeSettleSeconds;
+                        continue;
+                    }
+
+                    entry.SettleRemainingSeconds -= step;
+                    if (entry.SettleRemainingSeconds > 0f)
+                        continue;
+
+                    if (!bodyOwnershipValidator(
+                            session.Player,
+                            session.PresentationKind,
+                            Array.Empty<InteractionAnimationHandle>(),
+                            out _))
+                    {
+                        entry.SettleRemainingSeconds = session.ResumeSettleSeconds;
+                        continue;
+                    }
+
+                    if (!leases.TryAcquire(handle, claims, out _))
+                    {
+                        entry.SettleRemainingSeconds = session.ResumeSettleSeconds;
+                        continue;
+                    }
+
+                    if (session.TryResume(out _))
+                    {
+                        parkedSessions.Remove(handle);
+                        session.StartSequence = ++nextStartSequence;
+                        activeSessions.Add(handle, session);
+                    }
+                    else
+                    {
+                        leases.Release(handle);
+                        parkedSessions.Remove(handle);
+                        session.TryStopAndRestore(InteractionAnimationStopReason.PresenterFailure);
+                        NotifyEnded(session, InteractionAnimationStopReason.PresenterFailure);
+                    }
+                }
+            }
+            finally
+            {
+                parkedHandleBuffer.Clear();
+            }
+        }
+
+        private void ResetParkedSettleForPlayer(PlayerControllerB player)
+        {
+            if (ReferenceEquals(player, null) || parkedSessions.Count == 0)
+                return;
+            foreach (ParkedSessionEntry entry in parkedSessions.Values)
+            {
+                if (ReferenceEquals(entry.Session.Player, player))
+                    entry.SettleRemainingSeconds = entry.Session.ResumeSettleSeconds;
+            }
+        }
+
+        private bool TryGetBlockingBodyClaim(
+            PlayerControllerB player,
+            InteractionAnimationPriority requestPriority,
+            InteractionAnimationConflictPolicy policy,
+            out string ownerId)
+        {
+            ownerId = string.Empty;
+            if (ReferenceEquals(player, null) || bodyClaims.Count == 0)
+                return false;
+            foreach (BodyClaimRecord claim in bodyClaims.Values)
+            {
+                if (!ReferenceEquals(claim.Player, player))
+                    continue;
+                bool blocks = policy == InteractionAnimationConflictPolicy.PreemptByPriority
+                    ? claim.Priority >= requestPriority
+                    : true;
+                if (blocks)
+                {
+                    ownerId = claim.OwnerId;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private bool HasHigherPriorityConflict(
+            InteractionAnimationHandle[] conflicts,
+            InteractionAnimationPriority requestPriority)
+        {
+            if (conflicts == null || conflicts.Length == 0)
+                return false;
+            for (int i = 0; i < conflicts.Length; i++)
+            {
+                if (activeSessions.TryGetValue(conflicts[i], out InteractionAnimationSession session) &&
+                    session.Priority > requestPriority)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private bool TryReadVanillaPlayerState(
+            PlayerControllerB player,
+            out VanillaPlayerStateSnapshot snapshot)
+        {
+            if (vanillaStateReader != null)
+            {
+                VanillaPlayerStateSnapshot? injected = vanillaStateReader(player);
+                if (injected.HasValue)
+                {
+                    snapshot = injected.Value;
+                    return true;
+                }
+                snapshot = default;
+                return false;
+            }
+
+            return VanillaPlayerStatePolicy.TryReadFromPlayer(player, out snapshot);
+        }
+
+        private sealed class ParkedSessionEntry
+        {
+            internal ParkedSessionEntry(InteractionAnimationSession session, float settleSeconds)
+            {
+                Session = session;
+                SettleRemainingSeconds = settleSeconds;
+            }
+
+            internal InteractionAnimationSession Session { get; }
+            internal float SettleRemainingSeconds { get; set; }
+        }
+
+        private readonly struct BodyClaimRecord
+        {
+            internal BodyClaimRecord(
+                InteractionBodyClaimHandle handle,
+                PlayerControllerB player,
+                string ownerId,
+                InteractionAnimationPriority priority)
+            {
+                Handle = handle;
+                Player = player;
+                OwnerId = ownerId;
+                Priority = priority;
+            }
+
+            internal InteractionBodyClaimHandle Handle { get; }
+            internal PlayerControllerB Player { get; }
+            internal string OwnerId { get; }
+            internal InteractionAnimationPriority Priority { get; }
         }
 
         // Every removal from activeSessions goes through here so a removed session's callback
@@ -592,6 +1301,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                         InteractionAnimationResourceKind.LocalCameraAndArms, player)
                 };
             }
+            if (presentationKind == InteractionAnimationPresentationKind.PlayableOverlay)
+            {
+                return new[]
+                {
+                    new InteractionAnimationResourceClaim(
+                        InteractionAnimationResourceKind.BodyOverlay, player)
+                };
+            }
             if (isLocal)
             {
                 return new[]
@@ -599,13 +1316,17 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                     new InteractionAnimationResourceClaim(
                         InteractionAnimationResourceKind.BodyAnimator, player),
                     new InteractionAnimationResourceClaim(
+                        InteractionAnimationResourceKind.BodyOverlay, player),
+                    new InteractionAnimationResourceClaim(
                         InteractionAnimationResourceKind.LocalCameraAndArms, player)
                 };
             }
             return new[]
             {
                 new InteractionAnimationResourceClaim(
-                    InteractionAnimationResourceKind.BodyAnimator, player)
+                    InteractionAnimationResourceKind.BodyAnimator, player),
+                new InteractionAnimationResourceClaim(
+                    InteractionAnimationResourceKind.BodyOverlay, player)
             };
         }
 
@@ -651,6 +1372,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 return new LocalViewmodelPresenter();
             if (presentationKind == InteractionAnimationPresentationKind.BodyWorld)
                 return new LiveBodyAnimatorPresenter();
+            if (presentationKind == InteractionAnimationPresentationKind.PlayableOverlay)
+                return new PlayableOverlayPresenter();
             return null;
         }
     }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Y4NGZInteractions.InteractionAnimationApi
@@ -246,6 +247,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                     return false;
                 }
 
+                // Capture live values of vanilla parameters & vanilla layer weights (0..5) from
+                // the outgoing controller BEFORE swapping back so changes made by vanilla during
+                // a long session (Limp, emoteNumber, animationSpeed, Sideways, holding layer weights)
+                // are not rolled back to minutes-old equip-time values.
+                Dictionary<int, ParameterSnapshot> liveOutgoingParameters =
+                    CaptureLiveParameters(animator);
+                float[] liveVanillaLayerWeights = CaptureLiveVanillaLayerWeights(animator, layers.Length);
+
                 animator.runtimeAnimatorController = RuntimeAnimatorController;
 
                 // Swapping controllers does not reset every transform written by the outgoing
@@ -263,7 +272,18 @@ namespace Y4NGZInteractions.InteractionAnimationApi
 
                 for (int i = 0; i < parameters.Length; i++)
                 {
-                    parameters[i].Restore(animator);
+                    ParameterSnapshot entry = parameters[i];
+                    if (entry.Type != AnimatorControllerParameterType.Trigger &&
+                        liveOutgoingParameters != null &&
+                        liveOutgoingParameters.TryGetValue(entry.NameHash, out ParameterSnapshot live) &&
+                        live.Type == entry.Type)
+                    {
+                        live.Restore(animator);
+                    }
+                    else
+                    {
+                        entry.Restore(animator);
+                    }
                 }
 
                 // Overwrite stale transition-gated locomotion parameters from live player state
@@ -276,7 +296,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi
 
                 int layerCount = Math.Min(animator.layerCount, layers.Length);
                 for (int i = 0; i < layerCount; i++)
-                    animator.SetLayerWeight(i, layers[i].Weight);
+                {
+                    float weight = liveVanillaLayerWeights != null && i < liveVanillaLayerWeights.Length
+                        ? liveVanillaLayerWeights[i]
+                        : layers[i].Weight;
+                    animator.SetLayerWeight(i, weight);
+                }
 
                 animator.Update(0f);
                 return true;
@@ -284,6 +309,50 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             catch
             {
                 return false;
+            }
+        }
+
+        private static Dictionary<int, ParameterSnapshot> CaptureLiveParameters(Animator animator)
+        {
+            if (animator == null || !animator.isInitialized)
+                return null;
+            try
+            {
+                AnimatorControllerParameter[] current = animator.parameters;
+                if (current == null || current.Length == 0)
+                    return null;
+                var map = new Dictionary<int, ParameterSnapshot>(current.Length);
+                for (int i = 0; i < current.Length; i++)
+                {
+                    AnimatorControllerParameter p = current[i];
+                    if (p != null && p.type != AnimatorControllerParameterType.Trigger)
+                        map[p.nameHash] = ParameterSnapshot.Capture(animator, p);
+                }
+                return map;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static float[] CaptureLiveVanillaLayerWeights(Animator animator, int snapshotLayerCount)
+        {
+            if (animator == null || !animator.isInitialized)
+                return null;
+            try
+            {
+                int count = Math.Min(Math.Min(animator.layerCount, snapshotLayerCount), 6);
+                if (count <= 0)
+                    return null;
+                var weights = new float[count];
+                for (int i = 0; i < count; i++)
+                    weights[i] = animator.GetLayerWeight(i);
+                return weights;
+            }
+            catch
+            {
+                return null;
             }
         }
 
@@ -327,6 +396,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             private readonly bool boolValue;
             private readonly int intValue;
             private readonly float floatValue;
+
+            internal int NameHash => nameHash;
+            internal AnimatorControllerParameterType Type => type;
 
             private ParameterSnapshot(
                 int nameHash,

@@ -130,11 +130,14 @@ foreach ($term in $syncGuardRequired) {
     }
 }
 
-# The library sends no network messages: every client animates and blends its own copy.
+# The core library sends no network messages: only the opt-in Networking helper may touch CustomMessagingManager.
+$coreNonNetworkSource = (Get-ChildItem -LiteralPath $sourceRoot -Recurse -Filter "*.cs" |
+    Where-Object { $_.FullName -notmatch '[\\/]Networking[\\/]LCInteractionNetworkSync\.cs$' } |
+    ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join [Environment]::NewLine
 $networkTerms = @("CustomMessagingManager", "[ServerRpc", "[ClientRpc", "[Rpc(", "NetworkVariable", "NamedMessage")
 foreach ($term in $networkTerms) {
-    if ($source.Contains($term)) {
-        throw "The library sends no network messages; every client animates and blends its own copy. Found: $term"
+    if ($coreNonNetworkSource.Contains($term)) {
+        throw "The core library sends no network messages; only opt-in LCInteractionNetworkSync may send messages. Found: $term"
     }
 }
 

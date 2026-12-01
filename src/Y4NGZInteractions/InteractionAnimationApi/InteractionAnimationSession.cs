@@ -11,10 +11,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         private readonly IInteractionPresenter presenter;
         private readonly StartOfRound owningRound;
         private readonly bool wasPlayerControlled;
+        private readonly bool usesCustomClock;
         private readonly Func<DateTime> utcNow;
         private readonly Func<InteractionAnimationStopReason?> invalidationResolver;
         private DateTime startedUtc;
         private DateTime exitStopAtUtc = DateTime.MaxValue;
+        private float elapsedSeconds;
+        private bool exitDeadlineActive;
+        private float exitRemainingSeconds;
         private bool active;
         private bool suspended;
         private bool ended;
@@ -27,6 +31,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         {
             this.context = context;
             this.presenter = presenter;
+            usesCustomClock = utcNow != null;
             this.utcNow = utcNow ?? (() => DateTime.UtcNow);
             this.invalidationResolver = invalidationResolver ?? GetInvalidationReason;
             try { owningRound = StartOfRound.Instance; }
@@ -41,10 +46,34 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         internal string InteractionId => context.Request.InteractionId;
         internal InteractionAnimationPresentationKind PresentationKind =>
             context.Definition.PresentationKind;
+        internal InteractionAnimationPriority Priority => context.Request.Priority;
+        internal bool SuspendWhenPreempted => context.Request.SuspendWhenPreempted;
+        internal float ResumeSettleSeconds => Math.Max(0f, context.Request.ResumeSettleSeconds);
+        internal bool StopOnVanillaSpecialAnimation =>
+            context.RuntimeOverlay != null
+                ? context.RuntimeOverlay.StopOnVanillaSpecialAnimation
+                : context.Manifest?.body?.stopOnVanillaSpecialAnimation != false;
         internal bool IsActive => active && !ended;
         internal bool IsSuspended => suspended && !ended;
         internal bool IsEnded => ended;
         internal bool HasResourceOwnership => active && presenter.HasResourceOwnership;
+
+        internal InteractionAnimationSessionInfo CreateSessionInfo()
+        {
+            return new InteractionAnimationSessionInfo(
+                Handle,
+                Player,
+                PackId,
+                InteractionId,
+                PresentationKind,
+                Priority,
+                IsSuspended);
+        }
+
+        internal InteractionAnimationStopReason? CheckInvalidation()
+        {
+            return invalidationResolver();
+        }
 
         // Set through TrySetInteractionPostAnimationCallback; cleared when the session leaves the
         // coordinator's active sessions.
@@ -87,6 +116,56 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             }
         }
 
+        internal void AbortPreflight()
+        {
+            if (active || ended)
+                return;
+            try
+            {
+                if (presenter is IInteractionPreflightCleanup cleanup)
+                    cleanup.AbortPreflight();
+            }
+            catch { }
+        }
+
+        internal bool TrySetOverlayClipTime(int layerIndex, float clipSeconds)
+        {
+            return active && presenter is PlayableOverlayPresenter overlay &&
+                overlay.TrySetClipTime(layerIndex, clipSeconds);
+        }
+
+        internal bool TrySetOverlayLayerWeight(int layerIndex, float weight)
+        {
+            return active && presenter is PlayableOverlayPresenter overlay &&
+                overlay.TrySetLayerWeight(layerIndex, weight);
+        }
+
+        internal bool TrySetPlaybackSpeed(float speed)
+        {
+            return active && presenter is IInteractionPlaybackSpeedControl control &&
+                control.TrySetPlaybackSpeed(speed);
+        }
+
+        internal bool TryGetSpawnedProp(out Transform firstPersonProp, out Transform bodyProp)
+        {
+            firstPersonProp = null;
+            bodyProp = null;
+            if (!active || !(presenter is IInteractionPresentationAccessors accessors))
+                return false;
+            firstPersonProp = accessors.PrimaryPropTransform;
+            bodyProp = accessors.SecondaryPropTransform;
+            return firstPersonProp != null || bodyProp != null;
+        }
+
+        internal bool TryGetViewmodelRoot(out Transform viewmodelRoot)
+        {
+            viewmodelRoot = null;
+            if (!active || !(presenter is IInteractionPresentationAccessors accessors))
+                return false;
+            viewmodelRoot = accessors.ViewmodelRootTransform;
+            return viewmodelRoot != null;
+        }
+
         internal bool TryStart(out string reason)
         {
             reason = string.Empty;
@@ -104,6 +183,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 }
                 startedUtc = utcNow();
                 exitStopAtUtc = DateTime.MaxValue;
+                elapsedSeconds = 0f;
+                exitDeadlineActive = false;
+                exitRemainingSeconds = 0f;
                 active = true;
                 suspended = false;
                 return true;
@@ -154,10 +236,20 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 return false;
             DateTime previousStartedUtc = startedUtc;
             DateTime previousExitStopAtUtc = exitStopAtUtc;
+            float previousElapsedSeconds = elapsedSeconds;
+            bool previousExitDeadlineActive = exitDeadlineActive;
+            float previousExitRemainingSeconds = exitRemainingSeconds;
             if (!TryPreflight(out reason) || !TryStart(out reason))
                 return false;
             startedUtc = previousStartedUtc;
             exitStopAtUtc = previousExitStopAtUtc;
+            elapsedSeconds = previousElapsedSeconds;
+            exitDeadlineActive = previousExitDeadlineActive;
+            exitRemainingSeconds = previousExitRemainingSeconds;
+            if (previousExitDeadlineActive && presenter != null)
+            {
+                try { presenter.BeginExit(); } catch { }
+            }
             return true;
         }
 
@@ -203,12 +295,31 @@ namespace Y4NGZInteractions.InteractionAnimationApi
 
             if (presenter.RequestedStopReason.HasValue)
                 return presenter.RequestedStopReason;
-            DateTime now = utcNow();
-            if (now >= exitStopAtUtc)
-                return InteractionAnimationStopReason.NaturalEnd;
-            float duration = context.Manifest.durationSeconds;
-            if (duration > 0f && (now - startedUtc).TotalSeconds >= duration)
-                return InteractionAnimationStopReason.NaturalEnd;
+            float clampedDelta = deltaTime > 0f && !float.IsNaN(deltaTime) && !float.IsInfinity(deltaTime)
+                ? deltaTime
+                : 0f;
+            elapsedSeconds += clampedDelta;
+            if (usesCustomClock)
+            {
+                DateTime now = utcNow();
+                if (now >= exitStopAtUtc)
+                    return InteractionAnimationStopReason.NaturalEnd;
+                float duration = context.Manifest.durationSeconds;
+                if (duration > 0f && (now - startedUtc).TotalSeconds >= duration)
+                    return InteractionAnimationStopReason.NaturalEnd;
+            }
+            else
+            {
+                if (exitDeadlineActive)
+                {
+                    exitRemainingSeconds -= clampedDelta;
+                    if (exitRemainingSeconds <= 0f)
+                        return InteractionAnimationStopReason.NaturalEnd;
+                }
+                float duration = context.Manifest.durationSeconds;
+                if (duration > 0f && elapsedSeconds >= duration)
+                    return InteractionAnimationStopReason.NaturalEnd;
+            }
             return null;
         }
 
@@ -218,6 +329,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 return 0f;
             float seconds = Math.Max(0f, presenter.BeginExit());
             exitStopAtUtc = utcNow().AddSeconds(seconds);
+            exitDeadlineActive = true;
+            exitRemainingSeconds = seconds;
             return seconds;
         }
 

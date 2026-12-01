@@ -11,7 +11,11 @@ using Object = UnityEngine.Object;
 
 namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 {
-    internal sealed class LocalViewmodelPresenter : IInteractionPresenter
+    internal sealed class LocalViewmodelPresenter :
+        IInteractionPresenter,
+        IInteractionPreflightCleanup,
+        IInteractionPlaybackSpeedControl,
+        IInteractionPresentationAccessors
     {
         private const long SynchronousLoadSizeLimitBytes = 16L * 1024L * 1024L;
         private static readonly HashSet<string> PreloadingBundlePaths =
@@ -32,6 +36,50 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         public InteractionAnimationStopReason? RequestedStopReason => null;
 
         public bool HasResourceOwnership => active && viewmodelRoot != null;
+
+        public Transform PrimaryPropTransform => null;
+
+        public Transform SecondaryPropTransform => null;
+
+        public Transform ViewmodelRootTransform => viewmodelRoot != null ? viewmodelRoot.transform : null;
+
+        internal static void ShutdownBundleCache()
+        {
+            foreach (AssetBundle bundle in PreloadedBundles.Values)
+            {
+                if (bundle != null)
+                {
+                    try { bundle.Unload(false); } catch { }
+                }
+            }
+            PreloadedBundles.Clear();
+            PreloadingBundlePaths.Clear();
+        }
+
+        public void AbortPreflight()
+        {
+            if (active)
+                return;
+            CleanupFailedStart();
+        }
+
+        public bool TrySetPlaybackSpeed(float speed)
+        {
+            if (!active || viewmodelAnimator == null || float.IsNaN(speed) ||
+                float.IsInfinity(speed) || speed < 0f)
+            {
+                return false;
+            }
+            try
+            {
+                viewmodelAnimator.speed = speed;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
 
         internal static bool TryBeginPreload(
@@ -251,14 +299,22 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             if (!active && viewmodelRoot == null && viewmodelBundle == null)
                 return;
 
-            RestoreLiveFirstPersonRenderers();
+            bool playerDead = stopReason == InteractionAnimationStopReason.PlayerDied;
+            if (!playerDead)
+            {
+                try { playerDead = context?.Request?.Player?.isPlayerDead == true; }
+                catch { playerDead = false; }
+            }
+
+            if (!playerDead)
+                RestoreLiveFirstPersonRenderers();
             DestroyViewmodel();
             ReleaseViewmodelBundle();
             if (InteractionAnimationApiRestoreDiagnostics.InteractionTelemetryLoggerEnabled)
             {
                 context?.Logger?.LogInfo(
                     "[LCInteractionAnimationAPI] local_viewmodel.stopped: " +
-                    $"handle={context.Handle} reason='{stopReason}' restoredRenderers={hiddenRenderers.Count}.");
+                    $"handle={context.Handle} reason='{stopReason}' restoredRenderers={(playerDead ? 0 : hiddenRenderers.Count)}.");
             }
             hiddenRenderers.Clear();
             active = false;
@@ -548,6 +604,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             viewmodelRoot = Object.Instantiate(prefab, cameraParent);
+            StripUnspawnedNetworkingComponents(viewmodelRoot);
             viewmodelRoot.name = "Y4NGZ_Viewmodel_" + SafeObjectName(manifest.interactionId);
             viewmodelRoot.transform.localPosition = Vector3.zero;
             viewmodelRoot.transform.localRotation = Quaternion.identity;
@@ -674,8 +731,18 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             if (!context.Manifest.localViewmodel.hideVanillaFirstPersonArms)
                 return;
 
-            Renderer renderer = context.Request.Player.thisPlayerModelArms;
-            if (renderer == null)
+            GameNetcodeStuff.PlayerControllerB player = context.Request.Player;
+            var alreadyHidden = new HashSet<Renderer>();
+            HideRendererIfPresent(player.thisPlayerModelArms, alreadyHidden);
+
+            // Hide ModelReplacementAPI / LethalVRM replacement first-person viewmodel renderers
+            // so dedicated local viewmodels never draw four arms alongside custom player models.
+            HideExternalReplacementViewmodelRenderers(player, alreadyHidden);
+        }
+
+        private void HideRendererIfPresent(Renderer renderer, HashSet<Renderer> alreadyHidden)
+        {
+            if (renderer == null || !alreadyHidden.Add(renderer))
                 return;
 
             hiddenRenderers.Add(RendererState.Capture(renderer));
@@ -685,6 +752,118 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 context.Logger?.LogInfo(
                     "[LCInteractionAnimationAPI] local_viewmodel.renderer_hidden: " +
                     $"handle={context.Handle} renderer='{renderer.name}'.");
+            }
+        }
+
+        private void HideExternalReplacementViewmodelRenderers(
+            GameNetcodeStuff.PlayerControllerB player,
+            HashSet<Renderer> alreadyHidden)
+        {
+            if (player == null)
+                return;
+
+            try
+            {
+                MonoBehaviour[] components = player.GetComponents<MonoBehaviour>();
+                for (int i = 0; i < components.Length; i++)
+                {
+                    MonoBehaviour component = components[i];
+                    if (component == null)
+                        continue;
+
+                    Type type = component.GetType();
+                    if (InheritsFromTypeNamed(type, "ModelReplacement.BodyReplacementBase"))
+                    {
+                        GameObject replacementViewModel = ReadGameObjectMember(
+                            component, type, "replacementViewModel");
+                        if (replacementViewModel != null)
+                        {
+                            Renderer[] renderers =
+                                replacementViewModel.GetComponentsInChildren<Renderer>(true);
+                            for (int r = 0; r < renderers.Length; r++)
+                                HideRendererIfPresent(renderers[r], alreadyHidden);
+                        }
+                    }
+                    else if (type.FullName != null &&
+                             type.FullName.IndexOf("LethalVRM", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        GameObject vrmViewModel =
+                            ReadGameObjectMember(component, type, "firstPersonModel") ??
+                            ReadGameObjectMember(component, type, "viewModel");
+                        if (vrmViewModel != null)
+                        {
+                            Renderer[] renderers =
+                                vrmViewModel.GetComponentsInChildren<Renderer>(true);
+                            for (int r = 0; r < renderers.Length; r++)
+                                HideRendererIfPresent(renderers[r], alreadyHidden);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static bool InheritsFromTypeNamed(Type type, string fullName)
+        {
+            for (Type current = type; current != null; current = current.BaseType)
+            {
+                if (string.Equals(current.FullName, fullName, StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
+        private static GameObject ReadGameObjectMember(object instance, Type type, string memberName)
+        {
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.Public |
+                System.Reflection.BindingFlags.NonPublic;
+            for (Type current = type; current != null; current = current.BaseType)
+            {
+                System.Reflection.FieldInfo field = current.GetField(memberName, flags);
+                if (field != null && field.GetValue(instance) is GameObject fieldObj)
+                    return fieldObj;
+                System.Reflection.PropertyInfo prop = current.GetProperty(memberName, flags);
+                if (prop != null && prop.GetIndexParameters().Length == 0 &&
+                    prop.GetValue(instance, null) is GameObject propObj)
+                {
+                    return propObj;
+                }
+            }
+            return null;
+        }
+
+        private static void StripUnspawnedNetworkingComponents(GameObject root)
+        {
+            if (root == null)
+                return;
+
+            // Dedicated local viewmodels live under gameplayCamera (a child of the spawned player
+            // root). Leaving unspawned NetworkObject / NetworkBehaviour components on them corrupts
+            // Unity Netcode join synchronization.
+            Component[] components = root.GetComponentsInChildren<Component>(true);
+            for (int i = components.Length - 1; i >= 0; i--)
+            {
+                Component component = components[i];
+                if (component == null)
+                    continue;
+                Type type = component.GetType();
+                if (InheritsFromTypeNamed(type, "Unity.Netcode.NetworkBehaviour"))
+                {
+                    try { Object.DestroyImmediate(component); } catch { }
+                }
+            }
+            components = root.GetComponentsInChildren<Component>(true);
+            for (int i = components.Length - 1; i >= 0; i--)
+            {
+                Component component = components[i];
+                if (component == null)
+                    continue;
+                if (string.Equals(component.GetType().FullName, "Unity.Netcode.NetworkObject", StringComparison.Ordinal))
+                {
+                    try { Object.DestroyImmediate(component); } catch { }
+                }
             }
         }
 
