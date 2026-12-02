@@ -150,9 +150,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             try
             {
-                // Restore the animator's default pose right before adding the PlayableOutput so
-                // Unity's rebind captures clean defaults instead of an animated mid-stride pose.
-                try { bodyAnimator.WriteDefaultValues(); } catch { }
+                // Never call bodyAnimator.WriteDefaultValues() here: on a live/moving player it
+                // snaps every transform bound by the Animator (including CameraContainer, localArms,
+                // spine, and visor) back to prefab bind pose for 1 frame, producing a visible camera
+                // and viewmodel flicker on overlay start. AnimationStreamSource.PreviousInputs blends
+                // smoothly from weight 0 over the live controller without resetting defaults.
                 CaptureBoneDefaults(bodyAnimator.transform, payload.CustomBonePaths);
 
                 string graphName = "Y4NGZ_Overlay_" + (context.Definition?.InteractionId ?? "clip");
@@ -261,6 +263,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             ApplyRigDampening();
 
+            if (payload != null &&
+                payload.PropReleaseSeconds > 0f &&
+                (propInstance != null || propBodyCopy.CopyObject != null) &&
+                core.ElapsedSeconds >= payload.PropReleaseSeconds)
+            {
+                DestroyProp();
+            }
+
             if (core.IsFinished)
                 requestedStopReason = InteractionAnimationStopReason.NaturalEnd;
         }
@@ -282,10 +292,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             if (graph.IsValid())
             {
-                if (bodyAnimator != null)
-                {
-                    try { bodyAnimator.WriteDefaultValues(); } catch { }
-                }
+                // Never call bodyAnimator.WriteDefaultValues() on stop: the overlay has already
+                // blended down to weight 0 over PreviousInputs, and WriteDefaultValues() snaps
+                // un-keyed live transforms (CameraContainer, localArms, locomotion bones) to bind
+                // pose for 1 frame on exit while moving.
                 try { graph.Destroy(); } catch { }
             }
 

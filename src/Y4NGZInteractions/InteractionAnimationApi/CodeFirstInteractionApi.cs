@@ -127,6 +127,13 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         /// <summary>When true, spawns a visual body-side prop copy for mirrors, bodycams, and third-person cameras.</summary>
         public bool PropLocalBodyCopy { get; set; }
 
+        /// <summary>
+        /// Optional time in seconds (in clip elapsed time) when <see cref="PropPrefab"/> is released
+        /// and destroyed early (for example, the frame a thrown object leaves the hand). Zero keeps
+        /// the prop attached until the overlay stops.
+        /// </summary>
+        public float PropReleaseSeconds { get; set; }
+
         internal RuntimeOverlayPayload ToPayload()
         {
             AnimationClip[] resolvedClips = Clips != null && Clips.Length > 0
@@ -150,7 +157,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 PropLocalPosition,
                 PropLocalEuler,
                 PropLocalScale,
-                PropLocalBodyCopy);
+                PropLocalBodyCopy,
+                PropReleaseSeconds);
         }
     }
 
@@ -270,7 +278,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             Vector3 propLocalPosition,
             Vector3 propLocalEuler,
             Vector3 propLocalScale,
-            bool propLocalBodyCopy)
+            bool propLocalBodyCopy,
+            float propReleaseSeconds = 0f)
         {
             Clips = clips ?? Array.Empty<AnimationClip>();
             FirstPersonArmsClip = firstPersonArmsClip;
@@ -289,6 +298,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             PropLocalEuler = propLocalEuler;
             PropLocalScale = propLocalScale;
             PropLocalBodyCopy = propLocalBodyCopy;
+            PropReleaseSeconds = Math.Max(0f, propReleaseSeconds);
         }
 
         internal AnimationClip[] Clips { get; }
@@ -308,5 +318,6 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         internal Vector3 PropLocalEuler { get; }
         internal Vector3 PropLocalScale { get; }
         internal bool PropLocalBodyCopy { get; }
+        internal float PropReleaseSeconds { get; }
     }
 }

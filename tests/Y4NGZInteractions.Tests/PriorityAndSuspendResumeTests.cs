@@ -470,6 +470,71 @@ public sealed class PriorityAndSuspendResumeTests : IDisposable
         Assert.False(coordinator.IsInteractionActive(handle));
     }
 
+    [Fact]
+    public void PlayableOverlayCoexistsWithHeldItemBodyWorldButYieldsToStation()
+    {
+        var presenters = new Queue<FakePresenter>(new[] { new FakePresenter(), new FakePresenter(), new FakePresenter() });
+        coordinator = CreateCoordinator(presenters);
+        RegisterPack();
+        RuntimeInteractionPackDefinition overlayPack = new RuntimeInteractionPackBuilder("test.overlay", "1.0.0")
+            .AddOverlayClip("point", null, o =>
+            {
+                o.Priority = InteractionAnimationPriority.AmbientGesture;
+                o.ConflictPolicy = InteractionAnimationConflictPolicy.RejectIfBusy;
+            })
+            .Build();
+        Assert.True(coordinator.TryRegisterRuntimePack(overlayPack, out string regReason), regReason);
+        LCInteractionAnimationAPI.Initialize(coordinator);
+
+        // Start a HeldItem BodyWorld session (e.g., Better Armory weapon).
+        Assert.True(coordinator.TryStartInteraction(
+            new InteractionAnimationRequest
+            {
+                Player = player,
+                PackId = "test.pack",
+                InteractionId = "hold",
+                ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority,
+                Priority = InteractionAnimationPriority.HeldItem,
+                SuspendWhenPreempted = true,
+                ResumeSettleSeconds = 0.2f
+            },
+            out InteractionAnimationHandle holdHandle,
+            out string holdReason), holdReason);
+
+        // AmbientGesture PlayableOverlay (e.g., Foreman Ping) must coexist cleanly alongside HeldItem BodyWorld.
+        Assert.True(coordinator.TryStartInteraction(
+            new InteractionAnimationRequest
+            {
+                Player = player,
+                PackId = "test.overlay",
+                InteractionId = "point",
+                ConflictPolicy = InteractionAnimationConflictPolicy.RejectIfBusy,
+                Priority = InteractionAnimationPriority.AmbientGesture
+            },
+            out InteractionAnimationHandle overlayHandle,
+            out string overlayReason), overlayReason);
+
+        Assert.True(coordinator.IsInteractionActive(holdHandle));
+        Assert.True(coordinator.IsInteractionActive(overlayHandle));
+
+        // Higher-priority StationOrMovement BodyWorld DOES claim BodyOverlay and preempts both.
+        Assert.True(coordinator.TryStartInteraction(
+            new InteractionAnimationRequest
+            {
+                Player = player,
+                PackId = "test.pack",
+                InteractionId = "station",
+                ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority,
+                Priority = InteractionAnimationPriority.StationOrMovement
+            },
+            out InteractionAnimationHandle stationHandle,
+            out string stationReason), stationReason);
+
+        Assert.True(coordinator.IsInteractionActive(stationHandle));
+        Assert.False(coordinator.IsInteractionActive(overlayHandle));
+        Assert.False(coordinator.IsInteractionActive(holdHandle));
+    }
+
     private InteractionAnimationCoordinator CreateCoordinator(Queue<FakePresenter> presenters)
     {
         return new InteractionAnimationCoordinator(

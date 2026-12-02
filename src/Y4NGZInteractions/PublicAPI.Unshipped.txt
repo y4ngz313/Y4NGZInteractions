@@ -116,6 +116,8 @@ Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropLocalScale.get -> 
 Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropLocalScale.set -> void
 Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropLocalBodyCopy.get -> bool
 Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropLocalBodyCopy.set -> void
+Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropReleaseSeconds.get -> float
+Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropReleaseSeconds.set -> void
 Y4NGZInteractions.InteractionAnimationApi.RuntimeInteractionPackDefinition
 Y4NGZInteractions.InteractionAnimationApi.RuntimeInteractionPackDefinition.PackId.get -> string
 Y4NGZInteractions.InteractionAnimationApi.RuntimeInteractionPackDefinition.Version.get -> string
