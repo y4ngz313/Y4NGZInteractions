@@ -3115,8 +3115,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         delta.z,
                         CameraChainLocalResidueToleranceMeters);
                 residue = residue ||
-                    ChainTargetHasResidue(
-                        player, "localArmsTransform", SafeLocalArmsTransform(player)) ||
+                    (!cameraLocalOwnedExternally &&
+                     ChainTargetHasResidue(
+                         player, "localArmsTransform", SafeLocalArmsTransform(player))) ||
                     ChainTargetHasResidue(
                         player, "playerModelArmsMetarig", SafeArmsMetarigTransform(player));
                 if (!residue && !SeamLoggingEnabled)

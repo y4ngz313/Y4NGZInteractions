@@ -355,7 +355,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             activeSessions.Add(handle, session);
             FinalizeOrParkConflicts(
                 suspended,
-                allowParking: request.ConflictPolicy == InteractionAnimationConflictPolicy.PreemptByPriority);
+                allowParking: request.ConflictPolicy == InteractionAnimationConflictPolicy.PreemptByPriority,
+                challengerPriority: request.Priority);
+            EvictSamePriorityParkedSessions(
+                request.Player,
+                definition.PresentationKind,
+                request.Priority);
             if (InteractionAnimationApiRestoreDiagnostics.InteractionTelemetryLoggerEnabled)
             {
                 logger?.LogInfo(
@@ -991,13 +996,17 @@ namespace Y4NGZInteractions.InteractionAnimationApi
 
         private void FinalizeOrParkConflicts(
             InteractionAnimationSession[] sessions,
-            bool allowParking)
+            bool allowParking,
+            InteractionAnimationPriority challengerPriority)
         {
             for (int i = 0; i < sessions.Length; i++)
             {
                 InteractionAnimationSession session = sessions[i];
                 RemoveActiveSession(session.Handle);
-                if (allowParking && session.SuspendWhenPreempted && session.IsSuspended)
+                if (allowParking &&
+                    session.SuspendWhenPreempted &&
+                    session.IsSuspended &&
+                    challengerPriority > session.Priority)
                 {
                     parkedSessions[session.Handle] = new ParkedSessionEntry(
                         session, session.ResumeSettleSeconds);
@@ -1005,6 +1014,37 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 }
                 if (session.TryFinalizeSuspended())
                     NotifyEnded(session, InteractionAnimationStopReason.Interrupted);
+            }
+        }
+
+        private void EvictSamePriorityParkedSessions(
+            GameNetcodeStuff.PlayerControllerB player,
+            InteractionAnimationPresentationKind presentationKind,
+            InteractionAnimationPriority challengerPriority)
+        {
+            if (parkedSessions.Count == 0 || ReferenceEquals(player, null))
+                return;
+
+            var toEvict = new List<InteractionAnimationHandle>();
+            foreach (KeyValuePair<InteractionAnimationHandle, ParkedSessionEntry> pair in parkedSessions)
+            {
+                InteractionAnimationSession parked = pair.Value.Session;
+                if (ReferenceEquals(parked.Player, player) &&
+                    parked.PresentationKind == presentationKind &&
+                    parked.Priority == challengerPriority)
+                {
+                    toEvict.Add(pair.Key);
+                }
+            }
+
+            for (int i = 0; i < toEvict.Count; i++)
+            {
+                InteractionAnimationHandle handle = toEvict[i];
+                if (!parkedSessions.TryGetValue(handle, out ParkedSessionEntry entry))
+                    continue;
+                parkedSessions.Remove(handle);
+                if (entry.Session.TryFinalizeSuspended())
+                    NotifyEnded(entry.Session, InteractionAnimationStopReason.Interrupted);
             }
         }
 

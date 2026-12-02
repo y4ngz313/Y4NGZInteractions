@@ -305,6 +305,114 @@ public sealed class PriorityAndSuspendResumeTests : IDisposable
     }
 
     [Fact]
+    public void SamePriorityPreemptReplacesInsteadOfParking()
+    {
+        var presenters = new Queue<FakePresenter>(new[] { new FakePresenter(), new FakePresenter() });
+        coordinator = CreateCoordinator(presenters);
+        RegisterPack();
+        LCInteractionAnimationAPI.Initialize(coordinator);
+
+        // Start TP held-item session with SuspendWhenPreempted = true.
+        Assert.True(coordinator.TryStartInteraction(
+            new InteractionAnimationRequest
+            {
+                Player = player,
+                PackId = "test.pack",
+                InteractionId = "hold",
+                ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority,
+                Priority = InteractionAnimationPriority.HeldItem,
+                SuspendWhenPreempted = true,
+                ResumeSettleSeconds = 0.2f
+            },
+            out InteractionAnimationHandle tpHandle,
+            out _));
+
+        // Start FP held-item session at the SAME priority (HeldItem): must replace, NOT park TP!
+        Assert.True(coordinator.TryStartInteraction(
+            new InteractionAnimationRequest
+            {
+                Player = player,
+                PackId = "test.pack",
+                InteractionId = "hold",
+                ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority,
+                Priority = InteractionAnimationPriority.HeldItem,
+                SuspendWhenPreempted = true,
+                ResumeSettleSeconds = 0.2f
+            },
+            out InteractionAnimationHandle fpHandle,
+            out _));
+
+        Assert.False(coordinator.IsInteractionActive(tpHandle));
+        Assert.False(coordinator.TryGetInteractionInfo(tpHandle, out _));
+        Assert.True(coordinator.IsInteractionActive(fpHandle));
+
+        // Stopping FP must NOT resurrect TP on an empty-handed player.
+        Assert.True(coordinator.TryStopInteraction(fpHandle, InteractionAnimationStopReason.Requested));
+        coordinator.Tick(1.0f);
+        Assert.False(coordinator.IsInteractionActive(tpHandle));
+        Assert.False(coordinator.TryGetActiveInteraction(player, InteractionAnimationPresentationKind.BodyWorld, out _));
+    }
+
+    [Fact]
+    public void NewSamePrioritySessionEvictsStaleParkedPeer()
+    {
+        var presenters = new Queue<FakePresenter>(new[] { new FakePresenter(), new FakePresenter(), new FakePresenter() });
+        coordinator = CreateCoordinator(presenters);
+        RegisterPack();
+        LCInteractionAnimationAPI.Initialize(coordinator);
+
+        Assert.True(coordinator.TryStartInteraction(
+            new InteractionAnimationRequest
+            {
+                Player = player,
+                PackId = "test.pack",
+                InteractionId = "hold",
+                ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority,
+                Priority = InteractionAnimationPriority.HeldItem,
+                SuspendWhenPreempted = true,
+                ResumeSettleSeconds = 0.2f
+            },
+            out InteractionAnimationHandle firstHold,
+            out _));
+
+        // Higher-priority station suspends firstHold cleanly.
+        Assert.True(coordinator.TryStartInteraction(
+            new InteractionAnimationRequest
+            {
+                Player = player,
+                PackId = "test.pack",
+                InteractionId = "station",
+                ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority,
+                Priority = InteractionAnimationPriority.StationOrMovement
+            },
+            out InteractionAnimationHandle stationHandle,
+            out _));
+        Assert.True(coordinator.TryGetInteractionInfo(firstHold, out InteractionAnimationSessionInfo parkedInfo));
+        Assert.True(parkedInfo.IsSuspended);
+
+        // Station ends, then before settle finishes a new HeldItem starts -> stale parked firstHold is evicted.
+        Assert.True(coordinator.TryStopInteraction(stationHandle, InteractionAnimationStopReason.Requested));
+        Assert.True(coordinator.TryStartInteraction(
+            new InteractionAnimationRequest
+            {
+                Player = player,
+                PackId = "test.pack",
+                InteractionId = "hold",
+                ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority,
+                Priority = InteractionAnimationPriority.HeldItem,
+                SuspendWhenPreempted = true,
+                ResumeSettleSeconds = 0.2f
+            },
+            out InteractionAnimationHandle secondHold,
+            out _));
+
+        Assert.False(coordinator.TryGetInteractionInfo(firstHold, out _));
+        Assert.True(coordinator.TryStopInteraction(secondHold, InteractionAnimationStopReason.Requested));
+        coordinator.Tick(1.0f);
+        Assert.False(coordinator.IsInteractionActive(firstHold));
+    }
+
+    [Fact]
     public void VanillaPlayerStatePolicyHandlesEveryVanillaFlag()
     {
         var dead = new VanillaPlayerStateSnapshot(true, false, false, false, false, false, false, false, false, false);
