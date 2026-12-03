@@ -278,7 +278,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             }
 
             InteractionAnimationResourceClaim[] claims = BuildClaims(
-                request.Player, definition.PresentationKind, isLocal, request.Priority);
+                request.Player,
+                definition.PresentationKind,
+                isLocal,
+                request.Priority,
+                definition.RuntimeOverlay?.SpecialStation != null);
             InteractionAnimationConflictPolicy leasePolicy =
                 request.ConflictPolicy == InteractionAnimationConflictPolicy.RejectIfBusy
                     ? InteractionAnimationConflictPolicy.RejectIfBusy
@@ -589,6 +593,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         {
             return activeSessions.TryGetValue(handle, out InteractionAnimationSession session) &&
                 session.TrySetOverlayLayerWeight(layerIndex, weight);
+        }
+
+        internal bool TryRestartOverlayLayer(
+            InteractionAnimationHandle handle,
+            int layerIndex)
+        {
+            return activeSessions.TryGetValue(handle, out InteractionAnimationSession session) &&
+                session.TryRestartOverlayLayer(layerIndex);
         }
 
         internal bool TrySetInteractionPlaybackSpeed(InteractionAnimationHandle handle, float speed)
@@ -982,7 +994,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 InteractionAnimationSession session = sessions[i];
                 bool isLocal = ReferenceEquals(session.Player, ResolveLocalPlayer());
                 InteractionAnimationResourceClaim[] claims = BuildClaims(
-                    session.Player, session.PresentationKind, isLocal, session.Priority);
+                    session.Player,
+                    session.PresentationKind,
+                    isLocal,
+                    session.Priority,
+                    session.IsSpecialStationOverlay);
                 if (leases.TryAcquire(session.Handle, claims, out _) &&
                     session.TryResume(out _))
                     continue;
@@ -1119,7 +1135,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi
 
                     bool isLocal = ReferenceEquals(session.Player, ResolveLocalPlayer());
                     InteractionAnimationResourceClaim[] claims = BuildClaims(
-                        session.Player, session.PresentationKind, isLocal, session.Priority);
+                        session.Player,
+                        session.PresentationKind,
+                        isLocal,
+                        session.Priority,
+                        session.IsSpecialStationOverlay);
                     bool blockedByClaim = TryGetBlockingBodyClaim(
                         session.Player,
                         session.Priority,
@@ -1332,7 +1352,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             PlayerControllerB player,
             InteractionAnimationPresentationKind presentationKind,
             bool isLocal,
-            InteractionAnimationPriority priority)
+            InteractionAnimationPriority priority,
+            bool isSpecialStation = false)
         {
             if (presentationKind == InteractionAnimationPresentationKind.DedicatedLocalViewmodel)
             {
@@ -1344,6 +1365,28 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             }
             if (presentationKind == InteractionAnimationPresentationKind.PlayableOverlay)
             {
+                if (isSpecialStation)
+                {
+                    if (isLocal)
+                    {
+                        return new[]
+                        {
+                            new InteractionAnimationResourceClaim(
+                                InteractionAnimationResourceKind.BodyAnimator, player),
+                            new InteractionAnimationResourceClaim(
+                                InteractionAnimationResourceKind.BodyOverlay, player),
+                            new InteractionAnimationResourceClaim(
+                                InteractionAnimationResourceKind.LocalCameraAndArms, player)
+                        };
+                    }
+                    return new[]
+                    {
+                        new InteractionAnimationResourceClaim(
+                            InteractionAnimationResourceKind.BodyAnimator, player),
+                        new InteractionAnimationResourceClaim(
+                            InteractionAnimationResourceKind.BodyOverlay, player)
+                    };
+                }
                 return new[]
                 {
                     new InteractionAnimationResourceClaim(

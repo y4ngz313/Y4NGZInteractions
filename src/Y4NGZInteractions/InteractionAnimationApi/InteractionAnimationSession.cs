@@ -53,6 +53,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             context.RuntimeOverlay != null
                 ? context.RuntimeOverlay.StopOnVanillaSpecialAnimation
                 : context.Manifest?.body?.stopOnVanillaSpecialAnimation != false;
+        internal bool IsSpecialStationOverlay =>
+            context.RuntimeOverlay?.SpecialStation != null;
         internal bool IsActive => active && !ended;
         internal bool IsSuspended => suspended && !ended;
         internal bool IsEnded => ended;
@@ -138,6 +140,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         {
             return active && presenter is PlayableOverlayPresenter overlay &&
                 overlay.TrySetLayerWeight(layerIndex, weight);
+        }
+
+        internal bool TryRestartOverlayLayer(int layerIndex)
+        {
+            return active && presenter is PlayableOverlayPresenter overlay &&
+                overlay.TryRestartLayer(layerIndex);
         }
 
         internal bool TrySetPlaybackSpeed(float speed)

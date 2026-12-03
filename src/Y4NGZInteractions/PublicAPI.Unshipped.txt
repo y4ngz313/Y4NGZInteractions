@@ -118,6 +118,44 @@ Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropLocalBodyCopy.get 
 Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropLocalBodyCopy.set -> void
 Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropReleaseSeconds.get -> float
 Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.PropReleaseSeconds.set -> void
+Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.InitialLayerWeights.get -> float[]
+Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.InitialLayerWeights.set -> void
+Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.LayerAdditive.get -> bool[]
+Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.LayerAdditive.set -> void
+Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.SpecialStation.get -> Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions
+Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions.SpecialStation.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.SpecialStationOptions() -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.AnchorTransform.get -> UnityEngine.Transform
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.AnchorTransform.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.AnchorLerpRate.get -> float
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.AnchorLerpRate.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.LockAnchorPosition.get -> bool
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.LockAnchorPosition.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.LockAnchorRotation.get -> bool
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.LockAnchorRotation.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.LevelCameraPitch.get -> bool
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.LevelCameraPitch.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.CameraPitchLerpRate.get -> float
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.CameraPitchLerpRate.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.TargetCameraPitch.get -> float
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.TargetCameraPitch.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.DampenCameraLookRigs.get -> bool
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.DampenCameraLookRigs.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.CameraLookRigFadeRate.get -> float
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.CameraLookRigFadeRate.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.AlignArmsMetarigToBody.get -> bool
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.AlignArmsMetarigToBody.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.UncrouchPlayer.get -> bool
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.UncrouchPlayer.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.HideHeldItem.get -> bool
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.HideHeldItem.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.ExitClip.get -> UnityEngine.AnimationClip
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.ExitClip.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.ExitBlendInSeconds.get -> float
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.ExitBlendInSeconds.set -> void
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.ExitFadeOutSeconds.get -> float
+Y4NGZInteractions.InteractionAnimationApi.SpecialStationOptions.ExitFadeOutSeconds.set -> void
 Y4NGZInteractions.InteractionAnimationApi.RuntimeInteractionPackDefinition
 Y4NGZInteractions.InteractionAnimationApi.RuntimeInteractionPackDefinition.PackId.get -> string
 Y4NGZInteractions.InteractionAnimationApi.RuntimeInteractionPackDefinition.Version.get -> string
@@ -132,6 +170,7 @@ static Y4NGZInteractions.InteractionAnimationApi.LCInteractionAnimationAPI.TryRe
 static Y4NGZInteractions.InteractionAnimationApi.LCInteractionAnimationAPI.TryPlayClip(GameNetcodeStuff.PlayerControllerB player, Y4NGZInteractions.InteractionAnimationApi.PlayClipOptions options, out Y4NGZInteractions.InteractionAnimationApi.InteractionAnimationHandle handle, out string reason) -> bool
 static Y4NGZInteractions.InteractionAnimationApi.LCInteractionAnimationAPI.TrySetOverlayClipTime(Y4NGZInteractions.InteractionAnimationApi.InteractionAnimationHandle handle, float clipSeconds, int layerIndex = 0) -> bool
 static Y4NGZInteractions.InteractionAnimationApi.LCInteractionAnimationAPI.TrySetOverlayLayerWeight(Y4NGZInteractions.InteractionAnimationApi.InteractionAnimationHandle handle, int layerIndex, float weight) -> bool
+static Y4NGZInteractions.InteractionAnimationApi.LCInteractionAnimationAPI.TryRestartOverlayLayer(Y4NGZInteractions.InteractionAnimationApi.InteractionAnimationHandle handle, int layerIndex) -> bool
 Y4NGZInteractions.InteractionAnimationApi.Networking.LCInteractionNetworkSync
 static Y4NGZInteractions.InteractionAnimationApi.Networking.LCInteractionNetworkSync.EnsureRegistered() -> bool
 static Y4NGZInteractions.InteractionAnimationApi.Networking.LCInteractionNetworkSync.TryStartSynced(Y4NGZInteractions.InteractionAnimationApi.InteractionAnimationRequest request, out Y4NGZInteractions.InteractionAnimationApi.InteractionAnimationHandle localHandle, out string reason) -> bool

@@ -13,15 +13,22 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private readonly float naturalDurationSeconds;
         private readonly bool loop;
         private readonly bool smoothFade;
+        private readonly int exitClipLayerIndex;
+        private readonly float exitClipDurationSeconds;
+        private readonly float exitBlendInSeconds;
+        private readonly float exitFadeOutSeconds;
         private readonly float[] layerTargetWeights;
         private readonly float[] layerClipTimes;
         private readonly bool[] layerManualTime;
+        private readonly bool[] layerRestartPending;
 
         private float elapsedSeconds;
         private float playbackSpeed;
         private bool exitRequested;
         private float exitElapsedSeconds;
         private float exitStartWeight;
+        private float activeLayersExitScale = 1f;
+        private float exitClipLayerWeight;
         private float currentWeight;
         private bool finished;
 
@@ -32,14 +39,39 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             float fadeInSeconds,
             float fadeOutSeconds,
             float playbackSpeed,
-            bool smoothFade)
+            bool smoothFade,
+            float[] initialLayerWeights = null,
+            int exitClipLayerIndex = -1,
+            float exitClipDurationSeconds = 0f,
+            float exitBlendInSeconds = 0f,
+            float exitFadeOutSeconds = 0f)
         {
             int count = Math.Max(1, layerCount);
             layerTargetWeights = new float[count];
             layerClipTimes = new float[count];
             layerManualTime = new bool[count];
+            layerRestartPending = new bool[count];
             for (int i = 0; i < count; i++)
-                layerTargetWeights[i] = 1f;
+            {
+                if (initialLayerWeights != null && i < initialLayerWeights.Length &&
+                    !float.IsNaN(initialLayerWeights[i]) && !float.IsInfinity(initialLayerWeights[i]))
+                {
+                    layerTargetWeights[i] = Clamp01(initialLayerWeights[i]);
+                }
+                else
+                {
+                    layerTargetWeights[i] = 1f;
+                }
+            }
+
+            this.exitClipLayerIndex = exitClipLayerIndex >= 0 && exitClipLayerIndex < count
+                ? exitClipLayerIndex
+                : -1;
+            this.exitClipDurationSeconds = Math.Max(0f, exitClipDurationSeconds);
+            this.exitBlendInSeconds = Math.Max(0f, exitBlendInSeconds);
+            this.exitFadeOutSeconds = Math.Max(0f, exitFadeOutSeconds);
+            if (this.exitClipLayerIndex >= 0)
+                layerTargetWeights[this.exitClipLayerIndex] = 0f;
 
             this.naturalDurationSeconds = Math.Max(0f, naturalDurationSeconds);
             this.loop = loop;
@@ -51,6 +83,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         }
 
         internal int LayerCount => layerTargetWeights.Length;
+        internal int ExitClipLayerIndex => exitClipLayerIndex;
         internal float SessionWeight => currentWeight;
         internal float ElapsedSeconds => elapsedSeconds;
         internal float PlaybackSpeed => playbackSpeed;
@@ -80,7 +113,27 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         {
             if (layerIndex < 0 || layerIndex >= layerTargetWeights.Length)
                 return 0f;
-            return currentWeight * layerTargetWeights[layerIndex];
+            if (layerIndex == exitClipLayerIndex)
+                return currentWeight * exitClipLayerWeight;
+            return currentWeight * activeLayersExitScale * layerTargetWeights[layerIndex];
+        }
+
+        internal bool TryRestartLayer(int layerIndex)
+        {
+            if (layerIndex < 0 || layerIndex >= layerTargetWeights.Length)
+                return false;
+            layerManualTime[layerIndex] = false;
+            layerClipTimes[layerIndex] = 0f;
+            layerRestartPending[layerIndex] = true;
+            return true;
+        }
+
+        internal bool ConsumeLayerRestart(int layerIndex)
+        {
+            if (layerIndex < 0 || layerIndex >= layerRestartPending.Length || !layerRestartPending[layerIndex])
+                return false;
+            layerRestartPending[layerIndex] = false;
+            return true;
         }
 
         internal bool TrySetClipTime(int layerIndex, float seconds)
@@ -115,8 +168,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 exitRequested = true;
                 exitElapsedSeconds = 0f;
                 exitStartWeight = currentWeight;
+                if (exitClipLayerIndex >= 0 && exitClipDurationSeconds > 0f)
+                    layerRestartPending[exitClipLayerIndex] = true;
             }
-            return fadeOutSeconds;
+            return exitClipLayerIndex >= 0 && exitClipDurationSeconds > 0f
+                ? exitClipDurationSeconds
+                : fadeOutSeconds;
         }
 
         internal void Step(float deltaTime)
@@ -132,6 +189,22 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             if (exitRequested)
             {
                 exitElapsedSeconds += dt;
+                if (exitClipLayerIndex >= 0 && exitClipDurationSeconds > 0f)
+                {
+                    SpecialStationMath.ExitClipBlend blend = SpecialStationMath.EvaluateExitClip(
+                        exitElapsedSeconds,
+                        exitClipDurationSeconds,
+                        exitStartWeight,
+                        exitBlendInSeconds,
+                        exitFadeOutSeconds,
+                        smoothFade);
+                    activeLayersExitScale = blend.ActiveLayersScale;
+                    exitClipLayerWeight = blend.ExitClipWeight;
+                    currentWeight = blend.SessionWeight;
+                    finished = blend.Finished;
+                    return;
+                }
+
                 if (fadeOutSeconds <= 0f || exitElapsedSeconds >= fadeOutSeconds)
                 {
                     currentWeight = 0f;

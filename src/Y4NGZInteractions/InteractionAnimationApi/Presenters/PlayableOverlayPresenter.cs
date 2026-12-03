@@ -26,6 +26,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
     {
         // Animation Rigging outputs sort at 1000; lower orders evaluate before them.
         private const ushort OverlaySortingOrder = 500;
+        // PlayerControllerB.cameraUp is private in Assembly-CSharp (publicized only at compile time),
+        // so direct field access throws FieldAccessException under Mono at runtime.
+        private static readonly System.Reflection.FieldInfo CameraUpField =
+            typeof(PlayerControllerB).GetField(
+                "cameraUp",
+                System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Public);
 
         private readonly List<RigWeightEntry> dampenedRigs = new List<RigWeightEntry>();
         private readonly List<BoneDefaultEntry> boneDefaults = new List<BoneDefaultEntry>();
@@ -45,6 +53,18 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private InteractionAnimationViewer viewer;
         private InteractionAnimationStopReason? requestedStopReason;
         private bool active;
+
+        // SpecialStation runtime state (captured on TryStart, restored cleanly on Stop)
+        private RuntimeSpecialStationConfig stationConfig;
+        private bool stationSavedLocalArmsMatchCamera;
+        private bool stationModifiedLocalArmsMatchCamera;
+        private float stationSavedCameraLookRig1Weight = 0.45f;
+        private float stationSavedCameraLookRig2Weight = 1f;
+        private bool stationSavedCameraLookRigs;
+        private GrabbableObject stationHiddenHeldItem;
+        private bool stationHasGroundedY;
+        private Transform stationGroundedParent;
+        private float stationGroundedY;
 
         public InteractionAnimationStopReason? RequestedStopReason => requestedStopReason;
 
@@ -125,7 +145,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return false;
             }
 
-            List<AnimationClip> clips = new List<AnimationClip>(payload.Clips.Length + 1);
+            List<AnimationClip> clips = new List<AnimationClip>(payload.Clips.Length + 2);
             for (int i = 0; i < payload.Clips.Length; i++)
             {
                 if (payload.Clips[i] != null)
@@ -133,6 +153,16 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
             if (payload.FirstPersonArmsClip != null)
                 clips.Add(payload.FirstPersonArmsClip);
+
+            stationConfig = payload.SpecialStation;
+            int exitClipLayerIndex = -1;
+            float exitClipDuration = 0f;
+            if (stationConfig?.ExitClip != null)
+            {
+                exitClipLayerIndex = clips.Count;
+                exitClipDuration = Mathf.Max(0f, stationConfig.ExitClip.length);
+                clips.Add(stationConfig.ExitClip);
+            }
 
             if (clips.Count == 0)
             {
@@ -142,7 +172,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             float maxClipLength = 0f;
             for (int i = 0; i < clips.Count; i++)
+            {
+                if (i == exitClipLayerIndex)
+                    continue;
                 maxClipLength = Mathf.Max(maxClipLength, clips[i].length);
+            }
 
             float naturalDuration = payload.DurationSeconds > 0f
                 ? payload.DurationSeconds
@@ -170,7 +204,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 {
                     AnimationClipPlayable playable = AnimationClipPlayable.Create(graph, clips[i]);
                     playable.SetApplyFootIK(false);
-                    playable.SetSpeed(payload.PlaybackSpeed);
+                    playable.SetSpeed(i == exitClipLayerIndex ? 0d : payload.PlaybackSpeed);
                     clipPlayables[i] = playable;
                 }
 
@@ -189,7 +223,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     {
                         int port = i + 1;
                         graph.Connect(clipPlayables[i], 0, mixer, port);
-                        mixer.SetLayerAdditive((uint)port, false);
+                        bool isAdditive = i != exitClipLayerIndex &&
+                            payload.LayerAdditive != null &&
+                            i < payload.LayerAdditive.Length &&
+                            payload.LayerAdditive[i];
+                        mixer.SetLayerAdditive((uint)port, isAdditive);
                         mixer.SetInputWeight(port, 0f);
                         if (generatedMask != null)
                             mixer.SetLayerMaskFromAvatarMask((uint)port, generatedMask);
@@ -208,7 +246,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     payload.FadeInSeconds,
                     payload.FadeOutSeconds,
                     payload.PlaybackSpeed,
-                    BlendingSettings.SmoothBlending);
+                    BlendingSettings.SmoothBlending,
+                    payload.InitialLayerWeights,
+                    exitClipLayerIndex,
+                    exitClipDuration,
+                    stationConfig != null ? stationConfig.ExitBlendInSeconds : 0f,
+                    stationConfig != null ? stationConfig.ExitFadeOutSeconds : 0f);
 
                 ApplyWeights();
                 graph.Play();
@@ -216,6 +259,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 if (payload.DampenAnimationRigging)
                     CaptureDampenedRigs(player);
 
+                BeginSpecialStation(player);
                 TrySpawnProp(player);
                 viewer = ResolveViewer(player);
                 requestedStopReason = null;
@@ -242,7 +286,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return;
             }
 
-            viewer = ResolveViewer(context?.Request?.Player);
+            PlayerControllerB player = context?.Request?.Player;
+            viewer = ResolveViewer(player);
             core.Step(deltaTime);
 
             ApplyWeights();
@@ -250,10 +295,19 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             {
                 if (!clipPlayables[i].IsValid())
                     continue;
-                if (core.TryGetManualClipTime(i, out float manualTime))
+                if (core.ConsumeLayerRestart(i))
+                {
+                    clipPlayables[i].SetTime(0d);
+                    clipPlayables[i].SetSpeed(core.PlaybackSpeed);
+                }
+                else if (core.TryGetManualClipTime(i, out float manualTime))
                 {
                     clipPlayables[i].SetSpeed(0d);
                     clipPlayables[i].SetTime(manualTime);
+                }
+                else if (i == core.ExitClipLayerIndex && !core.IsExitRequested)
+                {
+                    clipPlayables[i].SetSpeed(0d);
                 }
                 else
                 {
@@ -262,6 +316,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             ApplyRigDampening();
+            TickSpecialStation(player, deltaTime);
 
             if (payload != null &&
                 payload.PropReleaseSeconds > 0f &&
@@ -279,14 +334,24 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         {
             if (!active || core == null)
                 return 0f;
-            return core.BeginExit();
+            float duration = core.BeginExit();
+            if (core.ExitClipLayerIndex >= 0 &&
+                core.ExitClipLayerIndex < clipPlayables.Length &&
+                clipPlayables[core.ExitClipLayerIndex].IsValid() &&
+                core.ConsumeLayerRestart(core.ExitClipLayerIndex))
+            {
+                clipPlayables[core.ExitClipLayerIndex].SetTime(0d);
+                clipPlayables[core.ExitClipLayerIndex].SetSpeed(core.PlaybackSpeed);
+            }
+            return duration;
         }
 
         public void Stop(InteractionAnimationStopReason stopReason)
         {
-            if (!active && !graph.IsValid() && propInstance == null && generatedMask == null)
+            if (!active && !graph.IsValid() && propInstance == null && generatedMask == null && stationConfig == null)
                 return;
 
+            EndSpecialStation(context?.Request?.Player);
             DestroyProp();
             RestoreDampenedRigs();
 
@@ -365,6 +430,221 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return false;
             ApplyWeights();
             return true;
+        }
+
+        internal bool TryRestartLayer(int layerIndex)
+        {
+            if (!active || core == null || !core.TryRestartLayer(layerIndex))
+                return false;
+            if (layerIndex >= 0 && layerIndex < clipPlayables.Length && clipPlayables[layerIndex].IsValid())
+            {
+                core.ConsumeLayerRestart(layerIndex);
+                clipPlayables[layerIndex].SetTime(0d);
+                clipPlayables[layerIndex].SetSpeed(core.PlaybackSpeed);
+            }
+            return true;
+        }
+
+        private void BeginSpecialStation(PlayerControllerB player)
+        {
+            stationModifiedLocalArmsMatchCamera = false;
+            stationSavedCameraLookRigs = false;
+            stationHiddenHeldItem = null;
+            stationHasGroundedY = false;
+            stationGroundedParent = null;
+            stationGroundedY = 0f;
+            if (stationConfig == null || player == null)
+                return;
+
+            // Capture grounded floor height once on entry so Jump/Space or physics impulses
+            // while stationed can never lift the player off the ship/facility floor.
+            Transform pt = player.thisPlayerBody != null ? player.thisPlayerBody : player.transform;
+            if (pt != null)
+            {
+                stationGroundedParent = pt.parent;
+                stationGroundedY = pt.parent != null ? pt.localPosition.y : pt.position.y;
+                stationHasGroundedY = true;
+            }
+
+            bool isLocal = IsLocalPlayer(player);
+            if (isLocal && stationConfig.UncrouchPlayer)
+            {
+                try { player.Crouch(false); } catch { }
+            }
+
+            if (stationConfig.HideHeldItem && player.currentlyHeldObjectServer != null)
+            {
+                try
+                {
+                    stationHiddenHeldItem = player.currentlyHeldObjectServer;
+                    stationHiddenHeldItem.EnableItemMeshes(false);
+                }
+                catch { stationHiddenHeldItem = null; }
+            }
+
+            if (stationConfig.DampenCameraLookRigs)
+            {
+                try
+                {
+                    if (player.cameraLookRig1 != null)
+                        stationSavedCameraLookRig1Weight = player.cameraLookRig1.weight;
+                    if (player.cameraLookRig2 != null)
+                        stationSavedCameraLookRig2Weight = player.cameraLookRig2.weight;
+                    stationSavedCameraLookRigs = true;
+                }
+                catch { }
+            }
+
+            if (isLocal && stationConfig.AlignArmsMetarigToBody)
+            {
+                try
+                {
+                    stationSavedLocalArmsMatchCamera = player.localArmsMatchCamera;
+                    player.localArmsMatchCamera = false;
+                    stationModifiedLocalArmsMatchCamera = true;
+                    if (player.playerModelArmsMetarig != null)
+                        player.playerModelArmsMetarig.localEulerAngles = new Vector3(-90f, 0f, 0f);
+                }
+                catch { }
+            }
+        }
+
+        private void TickSpecialStation(PlayerControllerB player, float deltaTime)
+        {
+            if (stationConfig == null || player == null || player.isPlayerDead)
+                return;
+
+            bool isLocal = IsLocalPlayer(player);
+
+            // 1. Vanilla InteractTrigger.LateUpdate body anchor convergence (Time.deltaTime * 20f).
+            if (stationConfig.AnchorTransform != null && stationConfig.AnchorLerpRate > 0f)
+            {
+                float anchorT = SpecialStationMath.ComputeLerpFactor(stationConfig.AnchorLerpRate, deltaTime);
+                Transform playerTransform = player.thisPlayerBody != null ? player.thisPlayerBody : player.transform;
+                if (playerTransform != null && anchorT > 0f)
+                {
+                    if (stationConfig.LockAnchorPosition)
+                    {
+                        try { player.ResetFallGravity(); } catch { }
+                        if (playerTransform.parent != null)
+                        {
+                            if (!stationHasGroundedY || !ReferenceEquals(stationGroundedParent, playerTransform.parent))
+                            {
+                                stationGroundedParent = playerTransform.parent;
+                                stationGroundedY = playerTransform.localPosition.y;
+                                stationHasGroundedY = true;
+                            }
+                            Vector3 currentLocal = playerTransform.localPosition;
+                            Vector3 targetLocal = playerTransform.parent.InverseTransformPoint(
+                                stationConfig.AnchorTransform.position);
+                            targetLocal.y = stationGroundedY;
+                            Vector3 nextLocal = Vector3.Lerp(currentLocal, targetLocal, anchorT);
+                            nextLocal.y = stationGroundedY;
+                            playerTransform.localPosition = nextLocal;
+                        }
+                        else
+                        {
+                            if (!stationHasGroundedY || stationGroundedParent != null)
+                            {
+                                stationGroundedParent = null;
+                                stationGroundedY = playerTransform.position.y;
+                                stationHasGroundedY = true;
+                            }
+                            Vector3 currentWorld = playerTransform.position;
+                            Vector3 targetWorld = stationConfig.AnchorTransform.position;
+                            targetWorld.y = stationGroundedY;
+                            Vector3 nextWorld = Vector3.Lerp(currentWorld, targetWorld, anchorT);
+                            nextWorld.y = stationGroundedY;
+                            playerTransform.position = nextWorld;
+                        }
+                    }
+                    if (stationConfig.LockAnchorRotation)
+                    {
+                        playerTransform.rotation = Quaternion.Lerp(
+                            playerTransform.rotation, stationConfig.AnchorTransform.rotation, anchorT);
+                    }
+                }
+            }
+
+            // 2. Vanilla PlayerControllerB.Update pitch leveling (cameraUp -> target at 5f * dt),
+            //    without ever detaching gameplayCamera or modifying gameplayCamera.localPosition.
+            if (isLocal && stationConfig.LevelCameraPitch && player.gameplayCamera != null && CameraUpField != null)
+            {
+                try
+                {
+                    float currentUp = (float)CameraUpField.GetValue(player);
+                    float nextUp = SpecialStationMath.StepScalar(
+                        currentUp,
+                        stationConfig.TargetCameraPitch,
+                        stationConfig.CameraPitchLerpRate,
+                        deltaTime);
+                    CameraUpField.SetValue(player, nextUp);
+                    Vector3 camEuler = player.gameplayCamera.transform.localEulerAngles;
+                    player.gameplayCamera.transform.localEulerAngles = new Vector3(
+                        nextUp, camEuler.y, camEuler.z);
+                }
+                catch { }
+            }
+
+            // 3. Vanilla PlayerControllerB.Update cameraLookRig1/2 fade (25f * dt), leaving arm & leg
+            //    IK rigs active so clip-authored IK targets drive both FP and TP arms natively.
+            if (stationConfig.DampenCameraLookRigs)
+            {
+                try
+                {
+                    if (player.cameraLookRig1 != null)
+                    {
+                        player.cameraLookRig1.weight = SpecialStationMath.StepScalar(
+                            player.cameraLookRig1.weight, 0f, stationConfig.CameraLookRigFadeRate, deltaTime);
+                    }
+                    if (player.cameraLookRig2 != null)
+                    {
+                        player.cameraLookRig2.weight = SpecialStationMath.StepScalar(
+                            player.cameraLookRig2.weight, 0f, stationConfig.CameraLookRigFadeRate, deltaTime);
+                    }
+                }
+                catch { }
+            }
+
+            // 4. Keep FP arms aligned to body frame while stationed (matching PlayerControllerB:6131).
+            if (isLocal && stationConfig.AlignArmsMetarigToBody && player.playerModelArmsMetarig != null)
+            {
+                player.localArmsMatchCamera = false;
+                player.playerModelArmsMetarig.localEulerAngles = new Vector3(-90f, 0f, 0f);
+            }
+        }
+
+        private void EndSpecialStation(PlayerControllerB player)
+        {
+            if (stationModifiedLocalArmsMatchCamera && player != null)
+            {
+                try { player.localArmsMatchCamera = stationSavedLocalArmsMatchCamera; } catch { }
+            }
+            stationModifiedLocalArmsMatchCamera = false;
+
+            if (stationSavedCameraLookRigs && player != null)
+            {
+                try
+                {
+                    if (player.cameraLookRig1 != null)
+                        player.cameraLookRig1.weight = stationSavedCameraLookRig1Weight;
+                    if (player.cameraLookRig2 != null)
+                        player.cameraLookRig2.weight = stationSavedCameraLookRig2Weight;
+                }
+                catch { }
+            }
+            stationSavedCameraLookRigs = false;
+
+            if (stationHiddenHeldItem != null)
+            {
+                try { stationHiddenHeldItem.EnableItemMeshes(true); } catch { }
+                stationHiddenHeldItem = null;
+            }
+
+            stationHasGroundedY = false;
+            stationGroundedParent = null;
+            stationGroundedY = 0f;
+            stationConfig = null;
         }
 
         private void ApplyWeights()

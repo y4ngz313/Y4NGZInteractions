@@ -336,6 +336,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             return coordinator != null && coordinator.TrySetOverlayLayerWeight(handle, layerIndex, weight);
         }
 
+        /// <summary>Rewinds a layer of a running <see cref="InteractionAnimationPresentationKind.PlayableOverlay"/> session to time 0 (useful for one-shot sub-layer gestures).</summary>
+        public static bool TryRestartOverlayLayer(
+            InteractionAnimationHandle handle,
+            int layerIndex)
+        {
+            return coordinator != null && coordinator.TryRestartOverlayLayer(handle, layerIndex);
+        }
+
         /// <summary>Sets the playback speed multiplier for an active interaction session.</summary>
         public static bool TrySetInteractionPlaybackSpeed(
             InteractionAnimationHandle handle,

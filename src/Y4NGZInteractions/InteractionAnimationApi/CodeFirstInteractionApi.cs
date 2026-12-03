@@ -134,6 +134,26 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         /// </summary>
         public float PropReleaseSeconds { get; set; }
 
+        /// <summary>
+        /// Optional per-clip initial layer weights (0..1) aligned with <see cref="Clips"/>.
+        /// Layers beyond this array default to 1.0.
+        /// </summary>
+        public float[] InitialLayerWeights { get; set; }
+
+        /// <summary>
+        /// Optional per-clip additive flags aligned with <see cref="Clips"/>.
+        /// Layers beyond this array default to false (override).
+        /// </summary>
+        public bool[] LayerAdditive { get; set; }
+
+        /// <summary>
+        /// Optional vanilla-style special station configuration (anchor lerp, pitch leveling,
+        /// selective cameraLookRig dampening, arms metarig alignment, held-item hiding, and
+        /// dedicated exit clip) for <see cref="AnimationClip"/>s that keyframe
+        /// <c>CameraContainer</c>, <c>ScavengerModelArmsOnly</c>, and the body rig together.
+        /// </summary>
+        public SpecialStationOptions SpecialStation { get; set; }
+
         internal RuntimeOverlayPayload ToPayload()
         {
             AnimationClip[] resolvedClips = Clips != null && Clips.Length > 0
@@ -158,8 +178,143 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 PropLocalEuler,
                 PropLocalScale,
                 PropLocalBodyCopy,
-                PropReleaseSeconds);
+                PropReleaseSeconds,
+                InitialLayerWeights != null ? (float[])InitialLayerWeights.Clone() : Array.Empty<float>(),
+                LayerAdditive != null ? (bool[])LayerAdditive.Clone() : Array.Empty<bool>(),
+                SpecialStation?.ToConfig());
         }
+    }
+
+    /// <summary>
+    /// Vanilla-faithful station behavior options for <see cref="PlayClipOptions.SpecialStation"/>.
+    /// Mirrors <c>InteractTrigger.specialInteractAnimation</c> + <c>PlayerControllerB</c> without
+    /// replacing <c>runtimeAnimatorController</c> or detaching <c>gameplayCamera</c>.
+    /// </summary>
+    public sealed class SpecialStationOptions
+    {
+        /// <summary>Optional station anchor transform the player root lerps toward.</summary>
+        public Transform AnchorTransform { get; set; }
+
+        /// <summary>Exponential lerp rate for root anchor convergence (vanilla InteractTrigger = 20).</summary>
+        public float AnchorLerpRate { get; set; } = Presenters.SpecialStationMath.DefaultAnchorLerpRate;
+
+        /// <summary>When true, lerps player position toward <see cref="AnchorTransform"/>.</summary>
+        public bool LockAnchorPosition { get; set; } = true;
+
+        /// <summary>When true, lerps player rotation toward <see cref="AnchorTransform"/>.</summary>
+        public bool LockAnchorRotation { get; set; } = true;
+
+        /// <summary>When true, decays <c>PlayerControllerB.cameraUp</c> toward <see cref="TargetCameraPitch"/>.</summary>
+        public bool LevelCameraPitch { get; set; } = true;
+
+        /// <summary>Exponential decay rate for <c>cameraUp</c> (vanilla PlayerControllerB = 5).</summary>
+        public float CameraPitchLerpRate { get; set; } = Presenters.SpecialStationMath.DefaultCameraPitchLerpRate;
+
+        /// <summary>Target <c>cameraUp</c> pitch in degrees while stationed (vanilla = 0).</summary>
+        public float TargetCameraPitch { get; set; }
+
+        /// <summary>
+        /// When true, smoothly fades <c>cameraLookRig1</c> and <c>cameraLookRig2</c> to 0 while
+        /// leaving arm/leg IK rigs active so clip-authored IK targets drive the limbs.
+        /// </summary>
+        public bool DampenCameraLookRigs { get; set; } = true;
+
+        /// <summary>Fade rate for <c>cameraLookRig1/2</c> (vanilla PlayerControllerB = 25).</summary>
+        public float CameraLookRigFadeRate { get; set; } = Presenters.SpecialStationMath.DefaultCameraLookRigFadeRate;
+
+        /// <summary>
+        /// When true, aligns <c>playerModelArmsMetarig</c> to body space (-90, 0, 0) and pauses
+        /// <c>localArmsMatchCamera</c> during the session (matching vanilla special animations).
+        /// </summary>
+        public bool AlignArmsMetarigToBody { get; set; } = true;
+
+        /// <summary>When true, uncrouches the local player on station entry.</summary>
+        public bool UncrouchPlayer { get; set; } = true;
+
+        /// <summary>When true, hides held item meshes while stationed and restores them on stop.</summary>
+        public bool HideHeldItem { get; set; } = true;
+
+        /// <summary>Optional authored exit clip played cleanly on <c>TryBeginExit</c>.</summary>
+        public AnimationClip ExitClip { get; set; }
+
+        /// <summary>Crossfade time from active station layers into <see cref="ExitClip"/>.</summary>
+        public float ExitBlendInSeconds { get; set; } = Presenters.SpecialStationMath.DefaultExitBlendInSeconds;
+
+        /// <summary>Final blend-out time back to vanilla standing idle at the end of <see cref="ExitClip"/>.</summary>
+        public float ExitFadeOutSeconds { get; set; } = Presenters.SpecialStationMath.DefaultExitFadeOutSeconds;
+
+        internal RuntimeSpecialStationConfig ToConfig()
+        {
+            return new RuntimeSpecialStationConfig(
+                AnchorTransform,
+                AnchorLerpRate,
+                LockAnchorPosition,
+                LockAnchorRotation,
+                LevelCameraPitch,
+                CameraPitchLerpRate,
+                TargetCameraPitch,
+                DampenCameraLookRigs,
+                CameraLookRigFadeRate,
+                AlignArmsMetarigToBody,
+                UncrouchPlayer,
+                HideHeldItem,
+                ExitClip,
+                ExitBlendInSeconds,
+                ExitFadeOutSeconds);
+        }
+    }
+
+    internal sealed class RuntimeSpecialStationConfig
+    {
+        internal RuntimeSpecialStationConfig(
+            Transform anchorTransform,
+            float anchorLerpRate,
+            bool lockAnchorPosition,
+            bool lockAnchorRotation,
+            bool levelCameraPitch,
+            float cameraPitchLerpRate,
+            float targetCameraPitch,
+            bool dampenCameraLookRigs,
+            float cameraLookRigFadeRate,
+            bool alignArmsMetarigToBody,
+            bool uncrouchPlayer,
+            bool hideHeldItem,
+            AnimationClip exitClip,
+            float exitBlendInSeconds,
+            float exitFadeOutSeconds)
+        {
+            AnchorTransform = anchorTransform;
+            AnchorLerpRate = Math.Max(0f, anchorLerpRate);
+            LockAnchorPosition = lockAnchorPosition;
+            LockAnchorRotation = lockAnchorRotation;
+            LevelCameraPitch = levelCameraPitch;
+            CameraPitchLerpRate = Math.Max(0f, cameraPitchLerpRate);
+            TargetCameraPitch = targetCameraPitch;
+            DampenCameraLookRigs = dampenCameraLookRigs;
+            CameraLookRigFadeRate = Math.Max(0f, cameraLookRigFadeRate);
+            AlignArmsMetarigToBody = alignArmsMetarigToBody;
+            UncrouchPlayer = uncrouchPlayer;
+            HideHeldItem = hideHeldItem;
+            ExitClip = exitClip;
+            ExitBlendInSeconds = Math.Max(0f, exitBlendInSeconds);
+            ExitFadeOutSeconds = Math.Max(0f, exitFadeOutSeconds);
+        }
+
+        internal Transform AnchorTransform { get; }
+        internal float AnchorLerpRate { get; }
+        internal bool LockAnchorPosition { get; }
+        internal bool LockAnchorRotation { get; }
+        internal bool LevelCameraPitch { get; }
+        internal float CameraPitchLerpRate { get; }
+        internal float TargetCameraPitch { get; }
+        internal bool DampenCameraLookRigs { get; }
+        internal float CameraLookRigFadeRate { get; }
+        internal bool AlignArmsMetarigToBody { get; }
+        internal bool UncrouchPlayer { get; }
+        internal bool HideHeldItem { get; }
+        internal AnimationClip ExitClip { get; }
+        internal float ExitBlendInSeconds { get; }
+        internal float ExitFadeOutSeconds { get; }
     }
 
     /// <summary>Code-first registration definition for an in-memory interaction pack.</summary>
@@ -279,7 +434,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             Vector3 propLocalEuler,
             Vector3 propLocalScale,
             bool propLocalBodyCopy,
-            float propReleaseSeconds = 0f)
+            float propReleaseSeconds = 0f,
+            float[] initialLayerWeights = null,
+            bool[] layerAdditive = null,
+            RuntimeSpecialStationConfig specialStation = null)
         {
             Clips = clips ?? Array.Empty<AnimationClip>();
             FirstPersonArmsClip = firstPersonArmsClip;
@@ -299,6 +457,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             PropLocalScale = propLocalScale;
             PropLocalBodyCopy = propLocalBodyCopy;
             PropReleaseSeconds = Math.Max(0f, propReleaseSeconds);
+            InitialLayerWeights = initialLayerWeights ?? Array.Empty<float>();
+            LayerAdditive = layerAdditive ?? Array.Empty<bool>();
+            SpecialStation = specialStation;
         }
 
         internal AnimationClip[] Clips { get; }
@@ -319,5 +480,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         internal Vector3 PropLocalScale { get; }
         internal bool PropLocalBodyCopy { get; }
         internal float PropReleaseSeconds { get; }
+        internal float[] InitialLayerWeights { get; }
+        internal bool[] LayerAdditive { get; }
+        internal RuntimeSpecialStationConfig SpecialStation { get; }
     }
 }
