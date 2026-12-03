@@ -189,7 +189,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 // spine, and visor) back to prefab bind pose for 1 frame, producing a visible camera
                 // and viewmodel flicker on overlay start. AnimationStreamSource.PreviousInputs blends
                 // smoothly from weight 0 over the live controller without resetting defaults.
-                CaptureBoneDefaults(bodyAnimator.transform, payload.CustomBonePaths);
+                CaptureBoneDefaults(bodyAnimator.transform, payload.CustomBonePaths, payload.SpecialStation != null);
 
                 string graphName = "Y4NGZ_Overlay_" + (context.Definition?.InteractionId ?? "clip");
                 graph = PlayableGraph.Create(graphName);
@@ -612,6 +612,23 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 player.localArmsMatchCamera = false;
                 player.playerModelArmsMetarig.localEulerAngles = new Vector3(-90f, 0f, 0f);
             }
+
+            // 5. Sync localVisor to localVisorTargetPoint after PlayableGraph evaluation, anchor
+            //    convergence, and pitch leveling so the helmet visor never lags behind the lens
+            //    (prevents 1-frame inside-helmet flashes on entry and visor clipping during turns).
+            if (isLocal && player.localVisor != null && player.localVisorTargetPoint != null)
+            {
+                try
+                {
+                    Vector3 targetPos = player.localVisorTargetPoint.position;
+                    if ((player.localVisor.position - targetPos).sqrMagnitude <= 4.0f)
+                    {
+                        player.localVisor.SetPositionAndRotation(
+                            targetPos, player.localVisorTargetPoint.rotation);
+                    }
+                }
+                catch { }
+            }
         }
 
         private void EndSpecialStation(PlayerControllerB player)
@@ -768,18 +785,34 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             dampenedRigs.Clear();
         }
 
-        private void CaptureBoneDefaults(Transform animatorRoot, string[] customPaths)
+        private void CaptureBoneDefaults(Transform animatorRoot, string[] customPaths, bool includeStationCameraBones)
         {
             boneDefaults.Clear();
-            if (animatorRoot == null || customPaths == null || customPaths.Length == 0)
+            if (animatorRoot == null)
                 return;
-            for (int i = 0; i < customPaths.Length; i++)
+            if (customPaths != null)
             {
-                if (string.IsNullOrWhiteSpace(customPaths[i]))
-                    continue;
-                Transform bone = animatorRoot.Find(customPaths[i]);
-                if (bone != null)
-                    boneDefaults.Add(new BoneDefaultEntry(bone, bone.localPosition, bone.localRotation));
+                for (int i = 0; i < customPaths.Length; i++)
+                {
+                    if (string.IsNullOrWhiteSpace(customPaths[i]))
+                        continue;
+                    Transform bone = animatorRoot.Find(customPaths[i]);
+                    if (bone != null)
+                        boneDefaults.Add(new BoneDefaultEntry(bone, bone.localPosition, bone.localRotation));
+                }
+            }
+            if (includeStationCameraBones)
+            {
+                // Special-station clips animate CameraContainer & ScavengerModelArmsOnly directly.
+                // Capturing their pre-session local poses ensures even an abrupt mid-station stop
+                // (death, disconnect, force-exit) never leaves residual horizontal camera drift.
+                string[] stationPaths = { "CameraContainer", "ScavengerModelArmsOnly" };
+                for (int i = 0; i < stationPaths.Length; i++)
+                {
+                    Transform bone = animatorRoot.Find(stationPaths[i]);
+                    if (bone != null)
+                        boneDefaults.Add(new BoneDefaultEntry(bone, bone.localPosition, bone.localRotation));
+                }
             }
         }
 
