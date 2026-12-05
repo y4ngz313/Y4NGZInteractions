@@ -20,7 +20,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
     internal static class ExternalCameraLocalOwner
     {
         private const string FirstPersonViewGuid = "com.seeya.firstpersonview";
+        private const float DynamicExternalOffsetActivateMeters = 0.01f;
+        private const float DynamicExternalOffsetClearMeters = 0.002f;
 
+        private static readonly System.Collections.Generic.HashSet<PlayerControllerB> DynamicOffsetPlayers =
+            new System.Collections.Generic.HashSet<PlayerControllerB>();
         private static bool resolved;
         private static bool active;
 
@@ -43,15 +47,46 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         }
 
         /// <summary>
+        /// Observes whether a third-party mod (such as a non-humanoid custom model or eye-height
+        /// scaler) is actively offsetting <c>gameplayCamera.localPosition</c> prior to a session.
+        /// </summary>
+        internal static void ObservePreSessionCameraLocal(PlayerControllerB player)
+        {
+            if (player?.gameplayCamera == null || IsActive || !CustomSuitSettings.EnableCompatibility)
+                return;
+
+            if (!InteractionAnimationApiRestoreDiagnostics.TryGetPristineCameraChainLocalPosition(
+                    player,
+                    InteractionAnimationApiRestoreDiagnostics.GameplayCameraChainTarget,
+                    out Vector3 pristineLocal,
+                    out _))
+            {
+                return;
+            }
+
+            float delta = Vector3.Distance(player.gameplayCamera.transform.localPosition, pristineLocal);
+            if (delta >= DynamicExternalOffsetActivateMeters)
+                DynamicOffsetPlayers.Add(player);
+            else if (delta <= DynamicExternalOffsetClearMeters)
+                DynamicOffsetPlayers.Remove(player);
+        }
+
+        internal static bool IsActiveForPlayer(PlayerControllerB player)
+        {
+            return IsActive || (player != null && DynamicOffsetPlayers.Contains(player));
+        }
+
+        /// <summary>
         /// The gameplay camera's pristine local position, only while an external owner is loaded
-        /// and a pristine camera-chain baseline exists for <paramref name="player"/>.
+        /// (or dynamically observed on <paramref name="player"/>) and a pristine camera-chain
+        /// baseline exists for <paramref name="player"/>.
         /// </summary>
         internal static bool TryGetPristineCameraLocal(
             PlayerControllerB player,
             out Vector3 pristineCameraLocal)
         {
             pristineCameraLocal = Vector3.zero;
-            return IsActive &&
+            return IsActiveForPlayer(player) &&
                 InteractionAnimationApiRestoreDiagnostics.TryGetPristineCameraChainLocalPosition(
                     player,
                     InteractionAnimationApiRestoreDiagnostics.GameplayCameraChainTarget,

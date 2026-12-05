@@ -51,8 +51,12 @@ flowchart LR
 
 - `BodyWorld` unwraps `AnimatorOverrideController` wrappers (such as emote mods) before validating vanilla ownership and refuses to overwrite unrecognized third-party controllers.
 - `PlayableOverlay` attaches a `PlayableGraph` output without replacing `runtimeAnimatorController`, avoiding controller conflicts altogether.
-- `DedicatedLocalViewmodel` cleanly hides third-party body/viewmodel proxies (such as `ModelReplacementAPI` / `LethalVRM`) while active and strips `NetworkObject` components on spawned viewmodels.
-- Camera stabilizers automatically stand down for known external camera owners (`First Person View`, active XR/LCVR headsets).
+- Third-party 3D player model frameworks (`ModelReplacementAPI`, `BetterLethalVRM`/`LethalVRM`, and custom Humanoid avatar rigs) are synchronized automatically at `LateUpdate` order `31500` (`ExternalModelSyncRunner`):
+  - Re-evaluates custom body avatars after post-animation callbacks and exit blends, transferring first-person arm poses onto the local custom body rig when `fullBodyLayerWeight == 0` so third-person/mirror cameras see live weapon and gadget poses.
+  - Auto-spawns and anchors third-person prop copies onto custom hand bones with analytical two-bone off-hand IK for two-handed grips (keeping world prop scale at `1.0x` by default via `[CustomSuits]`).
+  - Stabilizes `ModelReplacementAPI` first-person viewmodel arms in camera space so bulky shoulders/pauldrons stay behind the camera sightline while hands lock onto weapon grips.
+  - Retargets `DedicatedLocalViewmodel` custom arm rigs onto active `replacementViewModel` arms when `[CustomSuits] Retarget Dedicated Viewmodels = true`, falling back cleanly to proxy suppression otherwise.
+- Camera stabilizers automatically stand down for known external camera owners (`First Person View`, active XR/LCVR headsets) as well as pre-session `gameplayCamera.localPosition` owners (such as `PlayerDogModel`).
 
 ## Frame execution order
 
@@ -64,6 +68,7 @@ flowchart LR
 | `0` | `PlayerControllerB.LateUpdate` | `LateUpdate` | Vanilla layer weights, ground follow, arms shift |
 | `0` | `InteractionRuntimeHost` | `LateUpdate` | Coordinator tick, `PlayableOverlay` & `BodyWorld` updates, auto-stops, suspend/resume settle |
 | `31000` | `PostAnimationCallbackRunner` | `LateUpdate` | Consumer per-frame `BodyWorld` post-animation callbacks |
+| `31500` | `ExternalModelSyncRunner` | `LateUpdate` | Custom 3D suit rig sync, first-person sightline stabilization, and third-person prop + off-hand IK |
 | `32000` | Camera stabilizers & diagnostics | `LateUpdate` | Camera continuity pins and teardown residue verification |
 | render | Visor glue | `onBeforeRender` | Keeps HUD visor locked to the final camera pose |
 

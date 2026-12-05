@@ -15,6 +15,7 @@ obj/
 deploy/
 artifacts/
 # Local planning, investigation, and paused-work state.
+/.claude/
 /.planning/
 /docs/handoffs/
 # Local-only retired code, research, and consumer-owned scratch assets.

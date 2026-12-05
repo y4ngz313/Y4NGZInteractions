@@ -106,6 +106,19 @@ namespace Y4NGZInteractions
                     "[LCInteractionAnimationAPI] post_animation_runner_failed: " + exception.Message +
                     " (post-animation callbacks do not run).");
             }
+
+            // Custom player model sync pass (order 31500, after post-animation callbacks); enabled
+            // only while an interaction session or exit pose blend is live.
+            try
+            {
+                ExternalModelSyncRunner.Attach(gameObject.AddComponent<ExternalModelSyncRunner>());
+            }
+            catch (Exception exception)
+            {
+                log?.LogWarning(
+                    "[LCInteractionAnimationAPI] external_model_sync_runner_failed: " + exception.Message +
+                    " (custom player model sync pass disabled).");
+            }
         }
 
         private void LateUpdate()
@@ -184,7 +197,10 @@ namespace Y4NGZInteractions
             RunShutdownStep("exit_pose_blend", ExitPoseBlend.Shutdown);
             RunShutdownStep("exit_pose_blend_pre_pass", ExitPoseBlendPlayerLoop.Uninstall);
             RunShutdownStep("post_animation_runner", PostAnimationCallbackRunner.Detach);
+            RunShutdownStep("external_model_bridge", ExternalPlayerModelBridge.Shutdown);
+            RunShutdownStep("external_model_sync_runner", ExternalModelSyncRunner.Detach);
             RunShutdownStep("blending_settings", BlendingSettings.Shutdown);
+            RunShutdownStep("custom_suit_settings", CustomSuitSettings.Shutdown);
 
             // After the API shutdown: its stops rebuild rigs and schedule normalizations that
             // no frame will drain.

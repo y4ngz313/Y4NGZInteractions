@@ -94,6 +94,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     return;
                 LiveBlends.Add(rig);
                 SetRunnerEnabled(true);
+                ExternalPlayerModelBridge.RefreshRunnerState();
             }
             catch (Exception exception)
             {
@@ -119,7 +120,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             if (cancelled && LiveBlends.Count == 0)
+            {
                 SetRunnerEnabled(false);
+                ExternalPlayerModelBridge.RefreshRunnerState();
+            }
         }
 
         // Head of PreLateUpdate, right before the animators update: records the frame, then every
@@ -145,7 +149,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             if (LiveBlends.Count == 0)
+            {
                 SetRunnerEnabled(false);
+                ExternalPlayerModelBridge.RefreshRunnerState();
+            }
         }
 
         // One pass over every live blend; ExitPoseBlendRunner calls it once per frame.
@@ -169,7 +176,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             if (LiveBlends.Count == 0)
+            {
                 SetRunnerEnabled(false);
+                ExternalPlayerModelBridge.RefreshRunnerState();
+            }
         }
 
         // Plugin teardown: every live blend gets its final values and every cache entry goes.
@@ -226,7 +236,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             {
                 rig.Core.Cancel(ExitPoseBlendCancelKind.Drop);
                 if (LiveBlends.Count == 0)
+                {
                     SetRunnerEnabled(false);
+                    ExternalPlayerModelBridge.RefreshRunnerState();
+                }
             }
         }
 
@@ -475,6 +488,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 SkinnedMeshRenderer renderer = renderers[i];
                 anyVisible = renderer != null && renderer.isVisible;
             }
+            if (!anyVisible && Player != null)
+                anyVisible = ExternalPlayerModelBridge.IsAnyCustomBodyRendererVisible(Player);
 
             return ExitPoseBlendRules.IsCulled(
                 animator.cullingMode == AnimatorCullingMode.AlwaysAnimate,
