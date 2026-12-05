@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using BepInEx.Logging;
+using GameNetcodeStuff;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -27,6 +28,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private GameObject bodyCopy;
         private GameObject firstPersonProp;
         private Renderer localBodyModel;
+        private PlayerControllerB ownerPlayer;
+        private int resolvedBodyLayer;
         private Camera ownViewCamera;
         private ManualLogSource logger;
         private string handle = "<none>";
@@ -152,7 +155,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             Renderer localBody,
             Camera ownView,
             ManualLogSource log,
-            string sessionHandle)
+            string sessionHandle,
+            PlayerControllerB player = null)
         {
             if (!ReferenceEquals(bodyCopy, null) && !ReferenceEquals(bodyCopy, copy))
             {
@@ -163,6 +167,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             bodyCopy = copy;
             firstPersonProp = firstPersonInstance;
             localBodyModel = localBody;
+            ownerPlayer = player;
+            resolvedBodyLayer = localBody != null ? localBody.gameObject.layer : 0;
             ownViewCamera = ownView;
             logger = log;
             handle = sessionHandle ?? "<none>";
@@ -211,9 +217,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 // through it still sees the first-person prop, never the copy.
                 bool isOwnViewCamera =
                     !ReferenceEquals(camera, null) && ReferenceEquals(camera, ownViewCamera);
+                bool ownViewInCustomThirdPerson = isOwnViewCamera &&
+                    ownerPlayer != null &&
+                    ExternalPlayerModelBridge.TryResolveViewer(ownerPlayer, out InteractionAnimationViewer activeViewer) &&
+                    activeViewer == InteractionAnimationViewer.LocalThirdPerson;
+                bool effectiveOwnFirstPersonCamera = isOwnViewCamera && !ownViewInCustomThirdPerson;
                 bool drawCopy = ShouldDrawBodyCopy(
-                    isOwnViewCamera,
-                    !isOwnViewCamera && IsLocalBodyRendered(camera));
+                    effectiveOwnFirstPersonCamera,
+                    !effectiveOwnFirstPersonCamera && IsLocalBodyRendered(camera));
                 ApplyToBodyCopy(drawCopy);
                 if (drawCopy)
                     HideDrawnFirstPersonRenderers();
@@ -235,18 +246,37 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
         private bool IsLocalBodyRendered(Camera camera)
         {
+            if (camera == null)
+                return false;
+
+            if (ownerPlayer != null &&
+                ExternalPlayerModelBridge.TryEvaluateBodyRenderedForCamera(
+                    ownerPlayer,
+                    camera,
+                    out bool customRendered,
+                    out int customLayer))
+            {
+                if (customRendered)
+                    resolvedBodyLayer = customLayer;
+                return customRendered;
+            }
+
             Renderer model = localBodyModel;
-            if (camera == null || model == null)
+            if (model == null)
                 return false;
 
             GameObject modelObject = model.gameObject;
-            return IsBodyRenderedForCamera(
+            int layer = modelObject.layer;
+            bool rendered = IsBodyRenderedForCamera(
                 model.enabled,
                 modelObject.activeInHierarchy,
                 model.forceRenderingOff,
                 model.shadowCastingMode == ShadowCastingMode.ShadowsOnly,
                 camera.cullingMask,
-                modelObject.layer);
+                layer);
+            if (rendered)
+                resolvedBodyLayer = layer;
+            return rendered;
         }
 
         private void ApplyToBodyCopy(bool drawCopy)
@@ -256,13 +286,63 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 bodyCopyRenderers,
                 ref bodyCopyHierarchyCount,
                 ref bodyCopyChildCount);
+            if (drawCopy && firstPersonProp != null)
+            {
+                RefreshRenderersIfStale(
+                    firstPersonProp,
+                    firstPersonRenderers,
+                    ref firstPersonHierarchyCount,
+                    ref firstPersonChildCount);
+            }
+
+            bool canMirrorSourceVisuals = drawCopy &&
+                firstPersonProp != null &&
+                firstPersonRenderers.Count == bodyCopyRenderers.Count;
+            bool anySourceRendererEnabled = false;
+            if (canMirrorSourceVisuals)
+            {
+                for (int i = 0; i < firstPersonRenderers.Count; i++)
+                {
+                    Renderer sr = firstPersonRenderers[i];
+                    if (sr != null && sr.enabled)
+                    {
+                        anySourceRendererEnabled = true;
+                        break;
+                    }
+                }
+            }
+
             bool forceOff = !drawCopy;
-            int bodyLayer = drawCopy ? localBodyModel.gameObject.layer : 0;
+            int bodyLayer = drawCopy
+                ? (ownerPlayer != null && ExternalPlayerModelBridge.HasActiveCustomModel(ownerPlayer)
+                    ? resolvedBodyLayer
+                    : (localBodyModel != null ? localBodyModel.gameObject.layer : resolvedBodyLayer))
+                : 0;
             for (int i = 0; i < bodyCopyRenderers.Count; i++)
             {
                 Renderer renderer = bodyCopyRenderers[i];
                 if (renderer == null)
                     continue;
+
+                if (canMirrorSourceVisuals)
+                {
+                    Renderer sourceRenderer = firstPersonRenderers[i];
+                    if (sourceRenderer != null)
+                    {
+                        bool desiredEnabled = anySourceRendererEnabled ? sourceRenderer.enabled : true;
+                        if (renderer.enabled != desiredEnabled)
+                            renderer.enabled = desiredEnabled;
+                        Material[] srcMats = sourceRenderer.sharedMaterials;
+                        if (srcMats != null && srcMats.Length > 0 && renderer.sharedMaterial != sourceRenderer.sharedMaterial)
+                            renderer.sharedMaterials = srcMats;
+                        if (renderer.renderingLayerMask != 513u && sourceRenderer.renderingLayerMask != 0u)
+                            renderer.renderingLayerMask = sourceRenderer.renderingLayerMask;
+                    }
+                }
+                else if (drawCopy && !renderer.enabled)
+                {
+                    renderer.enabled = true;
+                }
 
                 if (renderer.forceRenderingOff != forceOff)
                     renderer.forceRenderingOff = forceOff;
@@ -346,6 +426,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             bodyCopy = null;
             firstPersonProp = null;
             localBodyModel = null;
+            ownerPlayer = null;
+            resolvedBodyLayer = 0;
             ownViewCamera = null;
             logger = null;
             handle = "<none>";

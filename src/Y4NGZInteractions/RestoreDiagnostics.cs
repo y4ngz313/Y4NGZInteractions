@@ -2325,7 +2325,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
 
             source = pristine.Source;
             restored = pristine.RestorePositions(
-                keepGameplayCamera: Presenters.ExternalCameraLocalOwner.IsActive);
+                keepGameplayCamera: Presenters.ExternalCameraLocalOwner.IsActiveForPlayer(player));
             if (restored == 0)
             {
                 reason = "no_transforms_restored";
@@ -2405,7 +2405,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 RestoreSeamFrameLoggerEnabled ? pristine.DescribePositions() : null;
             if (!pristine.RefinePositions(
                     CameraChainRuntimeSettledSource,
-                    keepGameplayCamera: Presenters.ExternalCameraLocalOwner.IsActive))
+                    keepGameplayCamera: Presenters.ExternalCameraLocalOwner.IsActiveForPlayer(player)))
             {
                 reason = "no_transforms_refined";
                 return false;

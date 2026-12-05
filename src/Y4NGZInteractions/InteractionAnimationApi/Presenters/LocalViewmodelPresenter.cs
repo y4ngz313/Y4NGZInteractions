@@ -30,6 +30,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private GameObject viewmodelRoot;
         private RuntimeAnimatorController viewmodelController;
         private Animator viewmodelAnimator;
+        private ActiveCustomSuitSessionState customSuitState;
+        private bool retargetingCustomViewModel;
         private bool active;
         private bool exitRequested;
 
@@ -218,6 +220,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             HideLiveFirstPersonRenderers();
             active = true;
             exitRequested = false;
+            UpdateCustomViewmodelRegistration();
             SetBoolIfExists(manifest.localViewmodel.activeBool, true);
             FireTriggerIfExists(manifest.localViewmodel.enterTrigger);
             viewmodelAnimator.Update(0f);
@@ -237,6 +240,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         {
             if (!active || context == null)
                 return;
+            UpdateCustomViewmodelRegistration();
         }
 
         public float BeginExit()
@@ -317,6 +321,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     $"handle={context.Handle} reason='{stopReason}' restoredRenderers={(playerDead ? 0 : hiddenRenderers.Count)}.");
             }
             hiddenRenderers.Clear();
+            ExternalPlayerModelBridge.UnregisterSession(this);
+            customSuitState = null;
+            retargetingCustomViewModel = false;
             active = false;
             exitRequested = false;
             context = null;
@@ -735,6 +742,16 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             var alreadyHidden = new HashSet<Renderer>();
             HideRendererIfPresent(player.thisPlayerModelArms, alreadyHidden);
 
+            retargetingCustomViewModel = false;
+            if (CustomSuitSettings.EnableCompatibility &&
+                CustomSuitSettings.RetargetDedicatedViewmodels &&
+                ExternalPlayerModelBridge.HasActiveCustomViewModel(player) &&
+                TrySuppressPrefabArmRenderersForCustomRetargeting(viewmodelRoot, alreadyHidden))
+            {
+                retargetingCustomViewModel = true;
+                return;
+            }
+
             // Hide ModelReplacementAPI / LethalVRM replacement first-person viewmodel renderers
             // so dedicated local viewmodels never draw four arms alongside custom player models.
             HideExternalReplacementViewmodelRenderers(player, alreadyHidden);
@@ -897,8 +914,97 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             RestoreLiveFirstPersonRenderers();
             DestroyViewmodel();
             ReleaseViewmodelBundle();
+            ExternalPlayerModelBridge.UnregisterSession(this);
+            customSuitState = null;
+            retargetingCustomViewModel = false;
             context = null;
             active = false;
+        }
+
+        private void UpdateCustomViewmodelRegistration()
+        {
+            if (!retargetingCustomViewModel || !active || viewmodelRoot == null)
+                return;
+
+            GameNetcodeStuff.PlayerControllerB player = context?.Request?.Player;
+            if (player == null || !CustomSuitSettings.EnableCompatibility || !CustomSuitSettings.RetargetDedicatedViewmodels)
+                return;
+
+            if (customSuitState == null)
+                customSuitState = new ActiveCustomSuitSessionState { Owner = this };
+
+            customSuitState.Player = player;
+            customSuitState.FirstPersonArmsWeight = 1f;
+            customSuitState.FullBodyWeight = 0f;
+            customSuitState.CustomArmsSourceRoot = viewmodelRoot.transform;
+            customSuitState.PrimaryProp = null;
+            customSuitState.BodyCopyProp = null;
+            customSuitState.AttachBonePath = string.Empty;
+            ExternalPlayerModelBridge.RegisterOrUpdateSession(customSuitState);
+        }
+
+        private bool TrySuppressPrefabArmRenderersForCustomRetargeting(
+            GameObject root,
+            HashSet<Renderer> alreadyHidden)
+        {
+            if (root == null)
+                return false;
+
+            Transform rootTf = root.transform;
+            bool hasLeftHand = TryFindChildRecursive(rootTf, "hand.L", out _);
+            bool hasRightHand = TryFindChildRecursive(rootTf, "hand.R", out _);
+            bool hasLeftLower = TryFindChildRecursive(rootTf, "arm.L_lower", out _) ||
+                TryFindChildRecursive(rootTf, "forearm.L", out _);
+            bool hasRightLower = TryFindChildRecursive(rootTf, "arm.R_lower", out _) ||
+                TryFindChildRecursive(rootTf, "forearm.R", out _);
+            if (!hasLeftHand || !hasRightHand || !hasLeftLower || !hasRightLower)
+                return false;
+
+            SkinnedMeshRenderer[] skinned = root.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+            int hiddenArmMeshes = 0;
+            for (int i = 0; i < skinned.Length; i++)
+            {
+                SkinnedMeshRenderer smr = skinned[i];
+                if (smr == null || !smr.enabled)
+                    continue;
+                if (IsPrimarilyArmSkinnedRenderer(smr))
+                {
+                    HideRendererIfPresent(smr, alreadyHidden);
+                    hiddenArmMeshes++;
+                }
+            }
+
+            return hiddenArmMeshes > 0;
+        }
+
+        private static bool IsPrimarilyArmSkinnedRenderer(SkinnedMeshRenderer smr)
+        {
+            Transform[] bones = smr.bones;
+            if (bones == null || bones.Length == 0)
+                return false;
+
+            int armBoneCount = 0;
+            int validCount = 0;
+            for (int i = 0; i < bones.Length; i++)
+            {
+                Transform b = bones[i];
+                if (b == null)
+                    continue;
+                validCount++;
+                string n = b.name ?? string.Empty;
+                if (n.StartsWith("arm.", StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("forearm.", StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("upper_arm.", StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("shoulder.", StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("hand.", StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("finger", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(n, "spine.003", StringComparison.OrdinalIgnoreCase))
+                {
+                    armBoneCount++;
+                }
+            }
+
+            return validCount > 0 && armBoneCount * 2 >= validCount;
         }
 
         private static bool ShouldHide(string[] rendererHints, string value)

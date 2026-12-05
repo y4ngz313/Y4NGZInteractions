@@ -50,6 +50,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private AvatarMask generatedMask;
         private PlayableOverlayCore core;
         private GameObject propInstance;
+        private Transform propBodyAttachBone;
+        private Transform propArmsAttachBone;
+        private ActiveCustomSuitSessionState customSuitState;
+        private AnimatorCullingMode? savedCustomSuitCullingMode;
         private InteractionAnimationViewer viewer;
         private InteractionAnimationStopReason? requestedStopReason;
         private bool active;
@@ -254,6 +258,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     stationConfig != null ? stationConfig.ExitFadeOutSeconds : 0f);
 
                 ApplyWeights();
+                if (ExternalPlayerModelBridge.HasActiveCustomModel(player) &&
+                    bodyAnimator.cullingMode != AnimatorCullingMode.AlwaysAnimate)
+                {
+                    savedCustomSuitCullingMode = bodyAnimator.cullingMode;
+                    bodyAnimator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                }
                 graph.Play();
 
                 if (payload.DampenAnimationRigging)
@@ -265,6 +275,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 requestedStopReason = null;
                 active = true;
                 ApplyRigDampening();
+                UpdateCustomSuitSessionRegistration(player);
                 return true;
             }
             catch (Exception exception)
@@ -317,6 +328,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             ApplyRigDampening();
             TickSpecialStation(player, deltaTime);
+            EnsureDynamicCustomSuitBodyPropCopy(player);
+            UpdateCustomSuitSessionRegistration(player);
 
             if (payload != null &&
                 payload.PropReleaseSeconds > 0f &&
@@ -365,6 +378,13 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             RestoreBoneDefaults();
+            if (savedCustomSuitCullingMode.HasValue && bodyAnimator != null)
+            {
+                try { bodyAnimator.cullingMode = savedCustomSuitCullingMode.Value; } catch { }
+            }
+            savedCustomSuitCullingMode = null;
+            ExternalPlayerModelBridge.UnregisterSession(this);
+            customSuitState = null;
 
             if (generatedMask != null)
             {
@@ -708,26 +728,90 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             propInstance.transform.localRotation = Quaternion.Euler(payload.PropLocalEuler);
             propInstance.transform.localScale = payload.PropLocalScale;
             SetLayerRecursive(propInstance, attachBone.gameObject.layer);
+            propArmsAttachBone = isLocal && !ReferenceEquals(attachBone, bodyAnimator.transform) ? attachBone : null;
+            propBodyAttachBone = !isLocal ? attachBone : null;
 
-            if (isLocal && payload.PropLocalBodyCopy && player.thisPlayerModel != null)
+            TrySpawnPropBodyCopy(player, bonePath, attachBone);
+        }
+
+        private void TrySpawnPropBodyCopy(PlayerControllerB player, string bonePath, Transform primaryAttachBone)
+        {
+            if (payload?.PropPrefab == null || player == null || propInstance == null || propBodyCopy.CopyObject != null)
+                return;
+            if (!IsLocalPlayer(player))
+                return;
+
+            bool shouldCopy = payload.PropLocalBodyCopy ||
+                (CustomSuitSettings.ProportionalThirdPersonProps && ExternalPlayerModelBridge.HasActiveCustomModel(player));
+            if (!shouldCopy)
+                return;
+
+            Transform bodyBone = ResolveBone(bodyAnimator != null ? bodyAnimator.transform : null, bonePath);
+            if (bodyBone != null && !ReferenceEquals(bodyBone, primaryAttachBone))
             {
-                Transform bodyBone = ResolveBone(bodyAnimator.transform, bonePath);
-                if (bodyBone != null && !ReferenceEquals(bodyBone, attachBone))
-                {
-                    GameObject copy = Object.Instantiate(payload.PropPrefab, bodyBone);
-                    copy.transform.localPosition = payload.PropLocalPosition;
-                    copy.transform.localRotation = Quaternion.Euler(payload.PropLocalEuler);
-                    copy.transform.localScale = payload.PropLocalScale;
-                    LocalBodyPropCopy.StripToVisual(copy);
-                    propBodyCopy.Begin(
-                        copy,
-                        propInstance,
-                        player.thisPlayerModel,
-                        player.gameplayCamera,
-                        context?.Logger,
-                        context?.Handle.ToString());
-                }
+                propBodyAttachBone = bodyBone;
+                GameObject copy = Object.Instantiate(payload.PropPrefab, bodyBone);
+                copy.transform.localPosition = payload.PropLocalPosition;
+                copy.transform.localRotation = Quaternion.Euler(payload.PropLocalEuler);
+                copy.transform.localScale = payload.PropLocalScale;
+                LocalBodyPropCopy.StripToVisual(copy);
+                propBodyCopy.Begin(
+                    copy,
+                    propInstance,
+                    player.thisPlayerModel,
+                    player.gameplayCamera,
+                    context?.Logger,
+                    context?.Handle.ToString(),
+                    player);
             }
+        }
+
+        private void EnsureDynamicCustomSuitBodyPropCopy(PlayerControllerB player)
+        {
+            if (propInstance == null || propBodyCopy.CopyObject != null || payload?.PropPrefab == null || player == null)
+                return;
+            if (CustomSuitSettings.ProportionalThirdPersonProps && ExternalPlayerModelBridge.HasActiveCustomModel(player))
+                TrySpawnPropBodyCopy(player, payload.PropAttachBonePath ?? string.Empty, propArmsAttachBone);
+        }
+
+        private void UpdateCustomSuitSessionRegistration(PlayerControllerB player)
+        {
+            if (!active || player == null || core == null || !CustomSuitSettings.EnableCompatibility)
+                return;
+
+            if (customSuitState == null)
+                customSuitState = new ActiveCustomSuitSessionState { Owner = this };
+
+            float w = core.SessionWeight;
+            bool touchesFpArms = payload != null && (payload.FirstPersonArmsClip != null ||
+                payload.Mask == InteractionBodyMask.None ||
+                payload.Mask == InteractionBodyMask.FirstPersonArms ||
+                payload.Mask == InteractionBodyMask.UpperBodyAndFirstPersonArms ||
+                payload.Mask == InteractionBodyMask.RightArmOnly ||
+                payload.Mask == InteractionBodyMask.LeftArmOnly);
+            bool touchesBody = payload == null || payload.Mask != InteractionBodyMask.FirstPersonArms;
+
+            customSuitState.Player = player;
+            customSuitState.FirstPersonArmsWeight = touchesFpArms ? w : 0f;
+            customSuitState.FullBodyWeight = touchesBody ? w : 0f;
+            customSuitState.CustomArmsSourceRoot = null;
+            customSuitState.PrimaryProp = propInstance;
+            customSuitState.BodyCopyProp = propBodyCopy.CopyObject;
+            customSuitState.VanillaBodyAttachBone = propBodyAttachBone;
+            customSuitState.VanillaArmsAttachBone = propArmsAttachBone;
+            if (payload?.PropPrefab != null)
+            {
+                customSuitState.AttachBonePath = payload.PropAttachBonePath ?? string.Empty;
+                customSuitState.PropLocalPosition = payload.PropLocalPosition;
+                customSuitState.PropLocalRotation = Quaternion.Euler(payload.PropLocalEuler);
+                customSuitState.PropBaseLocalScale = payload.PropLocalScale;
+            }
+            else
+            {
+                customSuitState.AttachBonePath = string.Empty;
+            }
+
+            ExternalPlayerModelBridge.RegisterOrUpdateSession(customSuitState);
         }
 
         private void DestroyProp()
@@ -738,6 +822,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 try { Object.Destroy(propInstance); } catch { }
                 propInstance = null;
             }
+            propBodyAttachBone = null;
+            propArmsAttachBone = null;
         }
 
         private void CaptureDampenedRigs(PlayerControllerB player)
@@ -971,6 +1057,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
         private static InteractionAnimationViewer ResolveViewer(PlayerControllerB player)
         {
+            if (ExternalPlayerModelBridge.TryResolveViewer(player, out InteractionAnimationViewer externalViewer))
+                return externalViewer;
+
             if (!IsLocalPlayer(player))
                 return InteractionAnimationViewer.Remote;
             try
