@@ -40,7 +40,11 @@ namespace Y4NGZInteractions.Examples.Editor
                 RequiredParameters()));
             AddRange(issues, ValidateTransformPaths(
                 bodyProxy != null ? bodyProxy.transform : null,
-                new[] { "spine.004/shoulder.R/arm.R" },
+                new[]
+                {
+                    "spine/spine.001/spine.002/spine.003/shoulder.R/arm.R_upper",
+                    "ScavengerModelArmsOnly/metarig/spine.003/shoulder.R/arm.R_upper"
+                },
                 "body"));
             AddRange(issues, ValidateClipBindings(
                 bodyClip,
@@ -68,7 +72,7 @@ namespace Y4NGZInteractions.Examples.Editor
                 viewmodel != null ? viewmodel.transform : null));
             AddRange(issues, ValidatePropAttachment(
                 bodyProxy != null ? bodyProxy.transform : null,
-                "spine.004/shoulder.R/arm.R/forearm.R/hand.R"));
+                "ScavengerModelArmsOnly/metarig/spine.003/shoulder.R/arm.R_upper/arm.R_lower/hand.R"));
 
             ThrowIfAny(issues);
         }

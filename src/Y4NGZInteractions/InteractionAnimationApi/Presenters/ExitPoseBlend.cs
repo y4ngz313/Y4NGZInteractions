@@ -84,7 +84,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         /// </summary>
         internal static void Arm(ExitPoseBlendRig rig, bool animatorRestored)
         {
-            if (rig == null || runner == null || !ExitPoseBlendPlayerLoop.IsInstalled)
+            if (rig == null || runner == null || !ExitPoseBlendPlayerLoop.EnsureInstalled())
                 return;
 
             try

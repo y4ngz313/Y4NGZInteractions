@@ -73,8 +73,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         {
             if (!initialized)
                 return;
+            Networking.LCInteractionNetworkSync.Reset();
             coordinator?.Shutdown();
             Presenters.LiveBodyAnimatorPresenter.ShutdownBundleCache();
+            Presenters.LocalViewmodelPresenter.ShutdownBundleCache();
             LCInteractionAnimationAPI.Shutdown();
             coordinator = null;
             initialized = false;

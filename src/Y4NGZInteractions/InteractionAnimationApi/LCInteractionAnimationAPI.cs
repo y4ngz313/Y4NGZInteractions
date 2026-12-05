@@ -229,6 +229,157 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             return coordinator != null && coordinator.TrySetPostAnimationCallback(handle, callback);
         }
 
+        /// <summary>Gets read-only metadata for an active or suspended interaction handle.</summary>
+        public static bool TryGetInteractionInfo(
+            InteractionAnimationHandle handle,
+            out InteractionAnimationSessionInfo info)
+        {
+            info = default;
+            return coordinator != null && coordinator.TryGetInteractionInfo(handle, out info);
+        }
+
+        /// <summary>
+        /// Stops every active or suspended interaction on <paramref name="player"/> whose priority
+        /// is less than or equal to <paramref name="maxPriorityToStop"/>.
+        /// </summary>
+        public static bool TryStopInteractionsForPlayer(
+            PlayerControllerB player,
+            InteractionAnimationStopReason stopReason,
+            InteractionAnimationPriority maxPriorityToStop = InteractionAnimationPriority.EnemyOrCutscene)
+        {
+            return coordinator != null && coordinator.TryStopInteractionsForPlayer(
+                player, stopReason, maxPriorityToStop);
+        }
+
+        /// <summary>
+        /// Synchronously claims <paramref name="player"/>'s body for an external procedural or
+        /// vanilla animation owner, suspending or stopping lower-or-equal priority interactions
+        /// before returning.
+        /// </summary>
+        public static bool TryClaimPlayerBody(
+            PlayerControllerB player,
+            string ownerId,
+            InteractionAnimationPriority priority,
+            out InteractionBodyClaimHandle claim,
+            out string reason)
+        {
+            claim = InteractionBodyClaimHandle.Empty;
+            if (coordinator == null)
+            {
+                reason = "interaction_animation_api_not_initialized";
+                return false;
+            }
+            return coordinator.TryClaimPlayerBody(player, ownerId, priority, out claim, out reason);
+        }
+
+        /// <summary>Releases a previously acquired external player-body claim.</summary>
+        public static bool TryReleasePlayerBody(InteractionBodyClaimHandle claim)
+        {
+            return coordinator != null && coordinator.TryReleasePlayerBody(claim);
+        }
+
+        /// <summary>Gets whether <paramref name="player"/> currently has an active external body claim.</summary>
+        public static bool IsPlayerBodyClaimed(PlayerControllerB player, out string ownerId)
+        {
+            ownerId = string.Empty;
+            return coordinator != null && coordinator.IsPlayerBodyClaimed(player, out ownerId);
+        }
+
+        /// <summary>Registers an in-memory, code-first runtime interaction pack (no JSON or disk paths required).</summary>
+        public static bool TryRegisterRuntimePack(
+            RuntimeInteractionPackDefinition pack,
+            out string reason)
+        {
+            if (coordinator == null)
+            {
+                reason = "interaction_animation_api_not_initialized";
+                return false;
+            }
+            return coordinator.TryRegisterRuntimePack(pack, out reason);
+        }
+
+        /// <summary>
+        /// Immediately plays one or more <see cref="AnimationClip"/>s on <paramref name="player"/>
+        /// using <see cref="InteractionAnimationPresentationKind.PlayableOverlay"/> without
+        /// replacing <c>playerBodyAnimator.runtimeAnimatorController</c> or requiring a JSON manifest.
+        /// </summary>
+        public static bool TryPlayClip(
+            PlayerControllerB player,
+            PlayClipOptions options,
+            out InteractionAnimationHandle handle,
+            out string reason)
+        {
+            handle = InteractionAnimationHandle.Empty;
+            if (coordinator == null)
+            {
+                reason = "interaction_animation_api_not_initialized";
+                return false;
+            }
+            return coordinator.TryPlayClip(player, options, out handle, out reason);
+        }
+
+        /// <summary>Scrubs a running <see cref="InteractionAnimationPresentationKind.PlayableOverlay"/> layer to an exact clip time.</summary>
+        public static bool TrySetOverlayClipTime(
+            InteractionAnimationHandle handle,
+            float clipSeconds,
+            int layerIndex = 0)
+        {
+            return coordinator != null && coordinator.TrySetOverlayClipTime(handle, layerIndex, clipSeconds);
+        }
+
+        /// <summary>Sets the per-layer weight (0..1) of a running <see cref="InteractionAnimationPresentationKind.PlayableOverlay"/> session.</summary>
+        public static bool TrySetOverlayLayerWeight(
+            InteractionAnimationHandle handle,
+            int layerIndex,
+            float weight)
+        {
+            return coordinator != null && coordinator.TrySetOverlayLayerWeight(handle, layerIndex, weight);
+        }
+
+        /// <summary>Rewinds a layer of a running <see cref="InteractionAnimationPresentationKind.PlayableOverlay"/> session to time 0 (useful for one-shot sub-layer gestures).</summary>
+        public static bool TryRestartOverlayLayer(
+            InteractionAnimationHandle handle,
+            int layerIndex)
+        {
+            return coordinator != null && coordinator.TryRestartOverlayLayer(handle, layerIndex);
+        }
+
+        /// <summary>Sets the playback speed multiplier for an active interaction session.</summary>
+        public static bool TrySetInteractionPlaybackSpeed(
+            InteractionAnimationHandle handle,
+            float speed)
+        {
+            return coordinator != null && coordinator.TrySetInteractionPlaybackSpeed(handle, speed);
+        }
+
+        /// <summary>Gets the spawned first-person and/or body-copy prop transforms for an active session.</summary>
+        public static bool TryGetSpawnedProp(
+            InteractionAnimationHandle handle,
+            out Transform firstPersonProp,
+            out Transform bodyProp)
+        {
+            firstPersonProp = null;
+            bodyProp = null;
+            return coordinator != null && coordinator.TryGetSpawnedProp(
+                handle, out firstPersonProp, out bodyProp);
+        }
+
+        /// <summary>Gets the instantiated local viewmodel root transform for an active viewmodel session.</summary>
+        public static bool TryGetViewmodelRoot(
+            InteractionAnimationHandle handle,
+            out Transform viewmodelRoot)
+        {
+            viewmodelRoot = null;
+            return coordinator != null && coordinator.TryGetViewmodelRoot(handle, out viewmodelRoot);
+        }
+
+        internal static void NotifyVanillaSpecialAnimationEntering(
+            PlayerControllerB player,
+            bool isLadder)
+        {
+            coordinator?.NotifyVanillaSpecialAnimationEntering(player, isLadder);
+        }
+
         internal static void Initialize(InteractionAnimationCoordinator value)
         {
             coordinator = value;

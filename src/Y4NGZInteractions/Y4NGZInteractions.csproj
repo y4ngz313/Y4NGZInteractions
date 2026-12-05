@@ -3,7 +3,7 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>Y4NGZInteractions</AssemblyName>
     <RootNamespace>Y4NGZInteractions</RootNamespace>
-    <Description>Consumer-agnostic local animation presentation API for Lethal Company</Description>
+    <Description>Custom player &amp; first-person animation library for Lethal Company mods. Play custom clips or viewmodels with clean rig restoration.</Description>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <NoWarn>$(NoWarn);CS0436</NoWarn>
@@ -11,6 +11,16 @@
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <EnableProfileDeploy Condition="'$(EnableProfileDeploy)' == ''">false</EnableProfileDeploy>
+    <!-- NuGet package metadata (local dotnet pack; never pushed automatically). -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Y4NGZInteractions</PackageId>
+    <Authors>y4ngz313</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/y4ngz313/Y4NGZInteractions</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/y4ngz313/Y4NGZInteractions</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>lethal-company;bepinex;unity;animation;playablegraph;viewmodel</PackageTags>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -40,6 +50,8 @@
   <ItemGroup>
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
   </ItemGroup>
 
   <Target Name="GenerateBuildVersionSource" BeforeTargets="CoreCompile">

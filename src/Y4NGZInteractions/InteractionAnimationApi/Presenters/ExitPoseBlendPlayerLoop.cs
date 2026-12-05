@@ -41,6 +41,15 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             return true;
         }
 
+        // Re-verifies that the pre-pass system is still registered in the live player loop and
+        // re-installs it if another mod replaced the loop via PlayerLoop.SetPlayerLoop.
+        internal static bool EnsureInstalled()
+        {
+            if (IsInstalled && Contains(ReadLoop(), typeof(ExitPoseBlendBeforeAnimationPass)))
+                return true;
+            return Install();
+        }
+
         // Removes the system wherever a phase lists it; the loop is written only when it changed.
         internal static void Uninstall()
         {

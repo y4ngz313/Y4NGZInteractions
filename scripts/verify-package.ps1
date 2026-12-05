@@ -45,6 +45,7 @@ try {
         "LICENSE",
         "README.md",
         "Y4NGZInteractions.dll",
+        "Y4NGZInteractions.xml",
         "icon.png",
         "manifest.json"
     ) | Sort-Object
@@ -84,8 +85,8 @@ try {
     }
 
     $expectedName = "Y4NGZInteractions"
-    $expectedWebsite = "https://github.com/y4ngz313"
-    $expectedDescription = "Animation library used by Y4NGZ mods. Adds nothing on its own."
+    $expectedWebsite = "https://github.com/y4ngz313/Y4NGZInteractions"
+    $expectedDescription = "Custom player & first-person animation library for Lethal Company mods. Play custom clips or viewmodels with clean rig restoration."
     $expectedDependencies = @("BepInEx-BepInExPack-5.4.2305")
     $actualDependencies = @($manifest.dependencies | ForEach-Object { [string]$_ })
     if ([string]$manifest.name -cne $expectedName -or

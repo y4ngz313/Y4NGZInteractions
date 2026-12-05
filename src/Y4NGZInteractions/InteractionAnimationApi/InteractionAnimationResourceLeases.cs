@@ -7,7 +7,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
     internal enum InteractionAnimationResourceKind
     {
         BodyAnimator,
-        LocalCameraAndArms
+        LocalCameraAndArms,
+        BodyOverlay
     }
 
     internal readonly struct InteractionAnimationResourceClaim :

@@ -14,14 +14,36 @@ with AI-generated content, do not install this mod.
 
 ## What Y4NGZ Interactions does
 
-Y4NGZ Interactions is a shared animation and item-presentation library used by
-other Y4NGZ mods. It adds nothing on its own.
+Y4NGZ Interactions is a custom player and first-person animation library for Lethal Company mods. It adds nothing on its own — install it when required by another mod, or reference it from your own mod to play custom animations cleanly with automatic rig, camera, visor, prop, and crouch-stance restoration.
 
-Code and original example assets are licensed under the MIT License.
+Code, templates, and original example assets are licensed under the MIT License.
+
+## For Mod Authors
+
+Any Lethal Company mod can use Y4NGZ Interactions to play custom animations on the player body or in first person without touching `RuntimeAnimatorController` internals:
+
+```csharp
+using Y4NGZInteractions.InteractionAnimationApi;
+
+var options = new PlayClipOptions
+{
+    Clip = myWaveClip,
+    Mask = InteractionBodyMask.UpperBodyAndFirstPersonArms,
+    FadeInSeconds = 0.12f,
+    FadeOutSeconds = 0.15f
+};
+
+LCInteractionAnimationAPI.TryPlayClip(player, options, out var handle, out var reason);
+```
+
+- **Three playback modes:** `PlayableOverlay` (play any `AnimationClip` with zero AnimatorController boilerplate), `DedicatedLocalViewmodel` (self-contained first-person rig), and `BodyWorld` (full controller replacement with schema-2 manifests).
+- **Priority & suspend/resume:** Interactions declare a `Priority` tier (`AmbientGesture`, `HeldItem`, `AbilityAction`, `StationOrMovement`, `EnemyOrCutscene`) so higher-priority actions suspend and cleanly resume held-item poses.
+- **Optional multiplayer sync:** Call `LCInteractionNetworkSync.TryStartSynced` if you want built-in Netcode replication, or bring your own RPCs.
+- **Full IntelliSense & authoring templates:** `Y4NGZInteractions.xml` ships beside the DLL in this package. Documentation, clean-room Blender player rig templates, Unity validator tools, and JSON Schema live at https://github.com/y4ngz313/Y4NGZInteractions.
 
 ## Compatibility
 
-These Y4NGZ mods use it:
+Requires **BepInExPack**. These Y4NGZ mods use it:
 
 | Mod | What it adds |
 | --- | --- |

@@ -1,27 +1,53 @@
 # Lethal Company Rig Reference
 
-Last updated: 2026-08-11
+Last updated: 2026-12-01
 
-BodyWorld plays a controller on the live PlayerControllerB body animator. Clips must therefore be authored for the supported hierarchy and binding paths. No particular retargeting tool is required. This page lists the actual transform paths so you can author or retarget against them directly.
+Both `PlayableOverlay` and `BodyWorld` animate the live `PlayerControllerB` body animator. Clips must therefore bind to the exact transform paths of the player hierarchy. No particular retargeting tool is required — you can animate directly on our clean-room Blender template ([templates/blender/lc-player-armature-cleanroom.blend](../templates/README.md)) or retarget from any rig using the verified paths below.
 
-Paths below were verified in-game against Lethal Company v81. The player rig is scene data owned by the base game and can change in a game update; the "Re-verifying after a game update" section explains how to confirm the hierarchy yourself.
+Paths below were verified directly against Lethal Company **v81** (`Player.prefab`). The player rig is game scene data owned by Lethal Company and can change in future game updates; see **Re-verifying after a game update** below.
 
 ## How clip paths resolve
 
-- **BodyWorld body clips** resolve relative to the body animator root. That animator lives on `ScavengerModel/metarig` under the player object, so a clip curve bound to `spine/spine.001` animates `ScavengerModel/metarig/spine/spine.001`.
-- **First-person arms** are a separate arms-only rig that lives *inside* the same hierarchy at `ScavengerModelArmsOnly/metarig/...` relative to the body animator root.
-- **Prop attachment bones** (`attachBone` in the manifest) are resolved by name within the arms metarig used by the presenter, so a bare bone name such as `hand.R` is sufficient there.
-- Bindings that do not resolve are not errors at runtime: Unity logs a warning and the curve silently animates nothing. If your animation "plays" but nothing moves, wrong binding paths are the first thing to check (see Troubleshooting).
+- **Body clips** resolve relative to `playerBodyAnimator.transform`, which lives on `ScavengerModel/metarig`. A curve bound to `spine/spine.001` animates `ScavengerModel/metarig/spine/spine.001`.
+- **First-person arms** are a separate arms-only skeleton nested inside the same animator hierarchy at `ScavengerModelArmsOnly/metarig/...` relative to `metarig`.
+- **Prop attachment bones** (`attachBonePath` in a schema-2 manifest or `PropAttachBonePath` in `PlayClipOptions`) resolve against the presenter's arms metarig. Either a canonical path (such as `spine.003/shoulder.R/arm.R_upper/arm.R_lower/hand.R`) or a bare leaf bone name (such as `hand.R`) works.
+- **Silent mismatch warning:** Bindings that do not resolve are not hard errors at runtime — Unity silently skips the curve and the bone does not move. Always double-check spelling (`arm.R_upper`, not `upper_arm.R`).
+
+## Visual hierarchy overview
+
+```mermaid
+flowchart TD
+    M["ScavengerModel/metarig (Animator root)"] --> S["spine"]
+    M --> FP["ScavengerModelArmsOnly/metarig"]
+    M --> CAM["CameraContainer/MainCamera"]
+    M --> RIG["Rig 1 (Leg & Body IK)"]
+
+    S --> S1["spine.001 -> spine.002 -> spine.003"]
+    S1 --> HEAD["spine.004 (Head)"]
+    S1 --> ARM_L["shoulder.L -> arm.L_upper -> arm.L_lower -> hand.L"]
+    S1 --> ARM_R["shoulder.R -> arm.R_upper -> arm.R_lower -> hand.R"]
+    ARM_R --> SH["ServerItemHolder"]
+
+    S --> LEG_L["thigh.L -> shin.L -> foot.L -> toe.L / heel.02.L"]
+    S --> LEG_R["thigh.R -> shin.R -> foot.R -> toe.R / heel.02.R"]
+
+    FP --> FPS3["spine.003"]
+    FPS3 --> FPA_L["shoulder.L -> arm.L_upper -> arm.L_lower -> hand.L"]
+    FPS3 --> FPA_R["shoulder.R -> arm.R_upper -> arm.R_lower -> hand.R"]
+    FPA_R --> LH["LocalItemHolder"]
+```
 
 ## Supported transform paths (body animator root: `metarig`)
 
-### Spine and arms chain
+### Spine, head, and arms chain
 
 ~~~text
 spine
 spine/spine.001
 spine/spine.001/spine.002
 spine/spine.001/spine.002/spine.003
+spine/spine.001/spine.002/spine.003/spine.004
+spine/spine.001/spine.002/spine.003/spine.004/spine.004_end
 spine/spine.001/spine.002/spine.003/shoulder.L
 spine/spine.001/spine.002/spine.003/shoulder.L/arm.L_upper
 spine/spine.001/spine.002/spine.003/shoulder.L/arm.L_upper/arm.L_lower
@@ -30,13 +56,14 @@ spine/spine.001/spine.002/spine.003/shoulder.R
 spine/spine.001/spine.002/spine.003/shoulder.R/arm.R_upper
 spine/spine.001/spine.002/spine.003/shoulder.R/arm.R_upper/arm.R_lower
 spine/spine.001/spine.002/spine.003/shoulder.R/arm.R_upper/arm.R_lower/hand.R
+spine/spine.001/spine.002/spine.003/shoulder.R/arm.R_upper/arm.R_lower/hand.R/ServerItemHolder
 ~~~
 
-Note the segment names: `arm.L_upper` / `arm.L_lower`, not `upper_arm.L` or `forearm.L`. Exact spelling is contract data.
+Note the segment names: `arm.L_upper` / `arm.L_lower` (not `upper_arm.L` or `forearm.L`), and the head/neck bone is `spine.004` (not `head`). Exact spelling is contract data.
 
 ### Fingers
 
-Each hand has five finger chains, `finger1` (thumb) through `finger5`, each with one `.001` child segment:
+Each hand has five finger chains, `finger1` (thumb) through `finger5`, each with one `.001` child segment (and `_end` leaf):
 
 ~~~text
 .../hand.L/finger1.L
@@ -49,20 +76,26 @@ Each hand has five finger chains, `finger1` (thumb) through `finger5`, each with
 ... (finger2.R through finger5.R follow the same pattern)
 ~~~
 
-### Legs
+### Legs and feet
 
 ~~~text
 spine/thigh.L
 spine/thigh.L/shin.L
+spine/thigh.L/shin.L/foot.L
+spine/thigh.L/shin.L/foot.L/toe.L
+spine/thigh.L/shin.L/foot.L/heel.02.L
 spine/thigh.R
 spine/thigh.R/shin.R
+spine/thigh.R/shin.R/foot.R
+spine/thigh.R/shin.R/foot.R/toe.R
+spine/thigh.R/shin.R/foot.R/heel.02.R
 ~~~
 
-The thighs parent directly to `spine`, not to a pelvis segment.
+The thighs parent directly to `spine`, not to a separate pelvis bone.
 
 ### Animation Rigging control transforms (body)
 
-The base game drives the body with Unity Animation Rigging constraints. These control transforms exist under the body animator root and are captured/restored by the API around every live-body session:
+The base game drives leg and arm IK with Unity Animation Rigging constraints. These control transforms exist under `metarig` and are captured/restored by the API around live-body sessions:
 
 ~~~text
 spine/spine.001/spine.002/spine.003/LeftArm_target
@@ -73,24 +106,27 @@ Rig 1/RightLeg/RightLeg_target
 Rig 1/RightLeg/RightLeg_hint
 ~~~
 
-Animating IK targets instead of (or in addition to) FK bones is valid; understand that the vanilla constraints keep evaluating unless your manifest requests rig-builder handling (see Rig builders below).
+In `PlayableOverlay`, set `DampenAnimationRigging = true` on `PlayClipOptions` if your clip drives legs or arms directly and you want vanilla IK constraints to yield cleanly while the clip plays.
 
 ### First-person arms rig
 
-The local player's camera-space arms are a second metarig nested in the same hierarchy. Relative to the body animator root:
+The local player's camera-space arms are a second metarig nested inside the same animator hierarchy:
 
 ~~~text
 ScavengerModelArmsOnly/metarig
 ScavengerModelArmsOnly/metarig/spine.003
+ScavengerModelArmsOnly/metarig/spine.003/shoulder.L
 ScavengerModelArmsOnly/metarig/spine.003/shoulder.L/arm.L_upper
 ScavengerModelArmsOnly/metarig/spine.003/shoulder.L/arm.L_upper/arm.L_lower
 ScavengerModelArmsOnly/metarig/spine.003/shoulder.L/arm.L_upper/arm.L_lower/hand.L
+ScavengerModelArmsOnly/metarig/spine.003/shoulder.R
 ScavengerModelArmsOnly/metarig/spine.003/shoulder.R/arm.R_upper
 ScavengerModelArmsOnly/metarig/spine.003/shoulder.R/arm.R_upper/arm.R_lower
 ScavengerModelArmsOnly/metarig/spine.003/shoulder.R/arm.R_upper/arm.R_lower/hand.R
+ScavengerModelArmsOnly/metarig/spine.003/shoulder.R/arm.R_upper/arm.R_lower/hand.R/LocalItemHolder
 ~~~
 
-Hands carry the same finger chains as the body rig. The arms IK control transforms:
+Hands carry the same `finger1`..`finger5` chains as the body rig. First-person arms IK control transforms:
 
 ~~~text
 ScavengerModelArmsOnly/metarig/spine.003/RigArms/LeftArm/ArmsLeftArm_target
@@ -100,66 +136,29 @@ ScavengerModelArmsOnly/metarig/spine.003/RigArms/RightArmClipboard/ArmsRightArm_
 
 ### Camera
 
-The gameplay camera container also lives under the metarig:
+The gameplay camera container also lives under `metarig`:
 
 ~~~text
 CameraContainer
 CameraContainer/MainCamera
 ~~~
 
-Vanilla full-body clips can and do animate the camera container. The API's curve-binding audit and `preserveGameplayCamera` exist because of this; avoid binding the camera container unless you intend to own the viewpoint.
+Avoid binding `CameraContainer` in custom clips unless you explicitly intend to animate the viewpoint.
 
-### Known-but-unlisted segments
+## Clean-room authoring templates
 
-The rig also contains head/neck segments above `spine.003` and foot segments below the shins. Their exact path spellings have not been re-verified for this document; treat any binding to them as unverified until you confirm it with a hierarchy dump (next section). If you verify additional paths, please contribute them via an issue or pull request.
+Both `templates/blender/lc-player-armature-cleanroom.blend` and `examples/UnityProject`'s `BodyWorldProxy` use the exact verified v81 bone names and hierarchy above with clean-room primitive geometry/armatures (zero extracted game meshes or textures). Clips authored against them play directly on the live player in-game.
 
 ## Re-verifying after a game update
 
-The hierarchy above is game scene data, not part of this API. To confirm it against your installed game version:
+The hierarchy above is game scene data owned by Lethal Company. To confirm it against a future game version:
 
 1. Install a runtime inspector such as UnityExplorer in a test profile, open the scene graph, and expand `Player/ScavengerModel/metarig`.
-2. Or author a deliberate probe clip binding a suspect path; if the path is wrong, Unity logs `Could not resolve '<path>' because it is not a child Transform in the Animator hierarchy` when the controller enters the state.
-3. Or compare against the clean-room proxy *names* — but see the warning below.
+2. Or author a probe clip binding a suspect path; if the path is wrong, Unity logs `Could not resolve '<path>' because it is not a child Transform in the Animator hierarchy`.
 
-## The clean-room proxy is not the live rig
+## Binding best practices
 
-The proxy generated by examples/UnityProject (`BodyWorldProxy`) exists so the example content can be authored and validated without extracting game assets. Its hierarchy is deliberately simplified and its segment names (`spine.004/shoulder.R/arm.R/forearm.R/hand.R`) do **not** all match the live player rig listed above. Use the proxy to learn the toolchain and validation flow; use this page's paths when authoring clips that must move the real player body.
-
-## What the API assumes
-
-- The target PlayerControllerB and playerBodyAnimator are valid.
-- The current controller is the expected vanilla controller unless an incumbent API session owns it.
-- Controller layers and named parameters referenced by the manifest exist.
-- Clip transform paths resolve against the live player hierarchy.
-- Optional prop paths resolve relative to the arms metarig used by the presenter.
-
-## Binding practice
-
-AnimationClip bindings are exact strings. Treat path spelling, separators, case, and hierarchy depth as contract data.
-
-- Use forward slashes in manifest paths.
-- Do not add a leading or trailing slash.
-- Do not include dot or parent segments.
-- Keep controller parameter types exact.
-- Prefer stable bone paths over recursive name-only searches.
-- Validate every binding before bundle export, and verify at least once in game.
-
-## Layers and parameters
-
-The body manifest can name a full-body layer, first-person-arms layer, active Bool, entry Trigger, exit Trigger, and movement Int. Missing optional names are skipped; supplied names must exist with compatible types.
-
-Layer weights are restored from the captured animator snapshot. startLayerWeight must be between zero and one. fullBodyLayerWeight may be negative to share the main ramp or between zero and one for a fixed value.
-
-## Local and remote behavior
-
-A remote BodyWorld session owns only that player's body animator. A local BodyWorld session also owns the local camera/arms presentation and applies the restoration seam needed for viewpoint, arms, visor, rig-builder, and scoped transform recovery.
-
-preserveGameplayCamera keeps camera continuity through controller swaps and rebinds without freezing vanilla locomotion movement. stopOnGameplayCameraDisplacement independently enables the stance-aware safety guard. stabilizeLocalCameraPosition is a separate opt-in position pin, and localCameraOwnedExternally is the separate ownership declaration that makes first-person camera and visor behavior stand down. stopOnVanillaSpecialAnimation requests interruption when the base game enters a conflicting special-animation state.
-
-## Rig builders
-
-rebuildRigBuilders requests the generic rebuild path around controller playback. Use it only when the authored controller requires a rebuilt Animation Rigging graph. The API captures and restores affected rig state.
-
-## Validation versus playtesting
-
-Static validation catches missing paths, layers, parameters, controllers, anchors, props, and bindings. It cannot certify skin weights, foot contact, elbow/knee shape, camera comfort, occlusion, network timing, or cumulative visual drift. Those remain in-game human gates. Wrong binding paths in particular produce no validation error and no runtime error — only a Unity warning and a motionless bone.
+- Use forward slashes in manifest paths (`/`), never backslashes (`\`).
+- Do not add leading or trailing slashes or `.` / `..` segments.
+- Keep controller parameter types exact for `BodyWorld` manifests.
+- Validate clip bindings in Unity using `Y4NGZ Interactions > Validate Selected Payload` before exporting AssetBundles, and verify at least once in-game.

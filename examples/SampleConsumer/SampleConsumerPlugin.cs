@@ -10,19 +10,23 @@ using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
 using Y4NGZInteractions.InteractionAnimationApi;
+using Y4NGZInteractions.InteractionAnimationApi.Networking;
 
 namespace Y4NGZInteractions.SampleConsumer
 {
     [BepInPlugin(
         "com.example.y4ngzinteractions.sample",
         "Y4NGZInteractions Sample Consumer",
-        "1.0.0")]
+        "1.1.0")]
     public sealed class SampleConsumerPlugin : BaseUnityPlugin
     {
         private const string PackId = "community.example.interactions";
+        private const string RuntimeOverlayPackId = "community.example.overlay";
+        private const string RuntimeWaveInteractionId = "quick-wave";
         private ConfigEntry<string> assetRoot;
         private InteractionAnimationHandle lastHandle;
         private bool registered;
+        private bool runtimePackRegistered;
         private bool networkAttached;
 
         private void Awake()
@@ -35,20 +39,54 @@ namespace Y4NGZInteractions.SampleConsumer
                 Path.Combine(assemblyDirectory, "ExamplePayload"),
                 "Directory containing the generated example bundles and manifests.");
             LCInteractionAnimationAPI.InteractionEnded += OnInteractionEnded;
+            TryRegisterRuntimeOverlayPack();
             TryRegisterPack();
         }
 
         private void Update()
         {
+            if (!runtimePackRegistered)
+                TryRegisterRuntimeOverlayPack();
             if (!registered)
                 TryRegisterPack();
             if (!networkAttached)
                 networkAttached = SampleNetworkBridge.TryAttach(Logger, StartPresentation);
-            if (!registered || !networkAttached)
-                return;
 
             PlayerControllerB localPlayer = ResolveLocalPlayer();
             if (localPlayer == null)
+                return;
+
+            // F5: 1.1+ code-first PlayableOverlay with opt-in LCInteractionNetworkSync.
+            // Works with zero AssetBundles on disk using a procedural right-arm wave clip.
+            if (runtimePackRegistered && Input.GetKeyDown(KeyCode.F5))
+            {
+                var request = new InteractionAnimationRequest
+                {
+                    Player = localPlayer,
+                    PackId = RuntimeOverlayPackId,
+                    InteractionId = RuntimeWaveInteractionId,
+                    Priority = InteractionAnimationPriority.AmbientGesture,
+                    ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority
+                };
+                if (LCInteractionNetworkSync.TryStartSynced(
+                        request, out InteractionAnimationHandle handle, out string reason))
+                {
+                    lastHandle = handle;
+                    Logger.LogInfo("Started synced PlayableOverlay wave (handle=" + handle + ").");
+                }
+                else
+                {
+                    Logger.LogWarning("PlayableOverlay wave rejected: " + reason);
+                }
+            }
+
+            if (Input.GetKeyDown(KeyCode.F8) && lastHandle.IsValid)
+            {
+                LCInteractionNetworkSync.TryStopSynced(
+                    lastHandle, InteractionAnimationStopReason.Requested);
+            }
+
+            if (!registered || !networkAttached)
                 return;
 
             if (Input.GetKeyDown(KeyCode.F6))
@@ -65,11 +103,6 @@ namespace Y4NGZInteractions.SampleConsumer
                     InteractionAnimationPresentationKind.BodyWorld,
                     InteractionAnimationConflictPolicy.RejectIfBusy);
             }
-            if (Input.GetKeyDown(KeyCode.F8) && lastHandle.IsValid)
-            {
-                LCInteractionAnimationAPI.TryStopInteraction(
-                    lastHandle, InteractionAnimationStopReason.Requested);
-            }
             if (Input.GetKeyDown(KeyCode.F9))
             {
                 SampleNetworkBridge.Broadcast(
@@ -85,9 +118,55 @@ namespace Y4NGZInteractions.SampleConsumer
             LCInteractionAnimationAPI.InteractionEnded -= OnInteractionEnded;
             if (lastHandle.IsValid)
             {
-                LCInteractionAnimationAPI.TryStopInteraction(
+                LCInteractionNetworkSync.TryStopSynced(
                     lastHandle, InteractionAnimationStopReason.Requested);
             }
+        }
+
+        private void TryRegisterRuntimeOverlayPack()
+        {
+            if (runtimePackRegistered || !LCInteractionAnimationAPI.IsInitialized)
+                return;
+
+            AnimationClip clip = BuildProceduralWaveClip();
+            var pack = new RuntimeInteractionPackBuilder(RuntimeOverlayPackId, "1.1.0")
+                .AddOverlayClip(RuntimeWaveInteractionId, clip, options =>
+                {
+                    options.Mask = InteractionBodyMask.UpperBodyAndFirstPersonArms;
+                    options.FadeInSeconds = 0.12f;
+                    options.FadeOutSeconds = 0.15f;
+                    options.Priority = InteractionAnimationPriority.AmbientGesture;
+                })
+                .Build();
+
+            runtimePackRegistered = LCInteractionAnimationAPI.TryRegisterRuntimePack(
+                pack, out string reason);
+            if (!runtimePackRegistered)
+                Logger.LogError("Runtime overlay pack registration failed: " + reason);
+            else
+                Logger.LogInfo("Registered code-first PlayableOverlay sample (press F5 in game).");
+        }
+
+        private static AnimationClip BuildProceduralWaveClip()
+        {
+            var clip = new AnimationClip
+            {
+                name = "Sample_ProceduralWave",
+                frameRate = 30f
+            };
+            var curve = AnimationCurve.EaseInOut(0f, 0f, 0.55f, 55f);
+            curve.AddKey(new Keyframe(1.1f, 0f));
+            clip.SetCurve(
+                "spine/spine.001/spine.002/spine.003/shoulder.R/arm.R_upper",
+                typeof(Transform),
+                "localEulerAnglesRaw.z",
+                curve);
+            clip.SetCurve(
+                "ScavengerModelArmsOnly/metarig/spine.003/shoulder.R/arm.R_upper",
+                typeof(Transform),
+                "localEulerAnglesRaw.z",
+                curve);
+            return clip;
         }
 
         private void TryRegisterPack()

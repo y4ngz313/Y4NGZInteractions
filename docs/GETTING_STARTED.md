@@ -1,31 +1,133 @@
 # Getting Started
 
-Last updated: 2026-11-14
+Last updated: 2026-12-01
 
-Run the supplied example before integrating the API into another mod. This separates authoring, packaging, networking, and runtime concerns while every component is still known-good.
+This guide gets your first custom Lethal Company player animation playing in under 5 minutes using the 1.1+ code-first `PlayableOverlay` API, then walks through building AssetBundles and running the full sample consumer.
 
-## Words this documentation uses
+## Plain-language glossary
 
-A few terms appear throughout the docs before their full explanations. Plain-language versions up front:
+- **Consumer**: your BepInEx mod — the code that registers and starts animations.
+- **PlayableOverlay** *(recommended)*: plays one or more `AnimationClip`s on top of vanilla's Animator via Unity `PlayableGraph`. No `AnimatorController` or JSON manifest required; vanilla locomotion and other mods keep working cleanly.
+- **DedicatedLocalViewmodel**: spawns a self-contained first-person rig prefab under the local player's camera (local player only).
+- **BodyWorld**: swaps the player's `RuntimeAnimatorController` to a consumer-authored controller described by a schema-2 JSON manifest (use when you need multi-layer state machines, clip packs, or complex weapon holds).
+- **Priority & suspend/resume**: sessions declare a priority tier (`AmbientGesture`, `HeldItem`, `AbilityAction`, `StationOrMovement`, `EnemyOrCutscene`) so higher-priority actions suspend and cleanly resume held-item poses.
+- **Arms metarig**: Lethal Company's separate first-person arms skeleton nested at `ScavengerModelArmsOnly/metarig` inside the player animator.
 
-- **Consumer**: your mod - the code that registers animations and asks the API to play them.
-- **Presentation kind**: which of the two playback paths an interaction uses. **BodyWorld** plays on the real player body (other players can see it); **DedicatedLocalViewmodel** plays a self-contained rig under the local player's camera (only you see it).
-- **Presenter**: the API component that executes a presentation - it swaps controllers, instantiates prefabs, and restores everything afterward.
-- **Lease**: the API's ownership record for a resource (a player's body animator, or the local camera/arms). Conflicting requests are rejected or transactionally interrupted based on who holds the lease.
-- **Manifest / schema-2**: the JSON file describing one interaction's assets and options. Schema 2 is the current strict format; schema 1 is the deprecated earlier format that still loads with a warning. See the [Manifest Reference](MANIFEST_REFERENCE.md).
-- **Clean-room**: authored from scratch in this repository with primitive geometry - the examples contain no assets extracted from the game.
-- **Arms metarig**: the game's separate first-person arms skeleton, nested inside the player hierarchy. Prop attachment bones resolve against it.
+## Part 1: Play your first animation in 5 minutes (no JSON, no AnimatorController)
 
-## Prerequisites
+### 1. Add the dependency
 
-- .NET SDK 8 or newer (the `.slnx` solution format also requires a recent SDK / Visual Studio 2022 17.10+)
-- Unity 2022.3.62f1 for the authoring project
-- A BepInEx 5 Lethal Company profile for the final in-game check
-- The repository cloned without any private tools or local game DLL references
+In your Thunderstore `manifest.json`:
 
-## 1. Build and test the API
+~~~json
+"dependencies": [
+  "BepInEx-BepInExPack-5.4.2305",
+  "y4ngz313-Y4NGZInteractions-1.1.0"
+]
+~~~
 
-From the repository root:
+In your plugin class:
+
+~~~csharp
+using BepInEx;
+using GameNetcodeStuff;
+using UnityEngine;
+using Y4NGZInteractions.InteractionAnimationApi;
+using Y4NGZInteractions.InteractionAnimationApi.Networking;
+
+[BepInDependency("com.y4ngz.interactions", BepInDependency.DependencyFlags.HardDependency)]
+[BepInPlugin("your.mod.guid", "YourMod", "1.0.0")]
+public sealed class YourPlugin : BaseUnityPlugin
+{
+    private const string PackId = "your.mod.emotes";
+    private bool registered;
+    private InteractionAnimationHandle activeHandle;
+
+    private void Update()
+    {
+        if (!registered && LCInteractionAnimationAPI.IsInitialized)
+        {
+            // Load your AnimationClip from an AssetBundle (or author one in Blender
+            // using templates/blender/lc-player-armature-cleanroom.blend).
+            AnimationClip waveClip = LoadMyWaveClip();
+
+            var pack = new RuntimeInteractionPackBuilder(PackId, "1.0.0")
+                .AddOverlayClip("wave", waveClip, options =>
+                {
+                    options.Mask = InteractionBodyMask.UpperBodyAndFirstPersonArms;
+                    options.FadeInSeconds = 0.12f;
+                    options.FadeOutSeconds = 0.15f;
+                })
+                .Build();
+
+            registered = LCInteractionAnimationAPI.TryRegisterRuntimePack(pack, out _);
+        }
+
+        PlayerControllerB localPlayer = GameNetworkManager.Instance?.localPlayerController;
+        if (registered && localPlayer != null && Input.GetKeyDown(KeyCode.H))
+        {
+            var request = new InteractionAnimationRequest
+            {
+                Player = localPlayer,
+                PackId = PackId,
+                InteractionId = "wave",
+                Priority = InteractionAnimationPriority.AmbientGesture,
+                ConflictPolicy = InteractionAnimationConflictPolicy.PreemptByPriority
+            };
+
+            // Plays locally AND replicates to all connected clients automatically:
+            LCInteractionNetworkSync.TryStartSynced(request, out activeHandle, out _);
+        }
+    }
+}
+~~~
+
+### 2. Reference the DLL (with IntelliSense)
+
+Download the Thunderstore package (or build from source) and reference `Y4NGZInteractions.dll` in your `.csproj` with `Private="false"` so your build does not ship a duplicate copy of the DLL. Keep `Y4NGZInteractions.xml` beside the DLL for full XML IntelliSense documentation in Visual Studio, Rider, and VS Code.
+
+~~~xml
+<ItemGroup>
+  <Reference Include="Y4NGZInteractions">
+    <HintPath>lib\Y4NGZInteractions.dll</HintPath>
+    <Private>false</Private>
+  </Reference>
+</ItemGroup>
+~~~
+
+### 3. Authoring clips for the player rig
+
+Open the clean-room Blender template at [templates/blender/lc-player-armature-cleanroom.blend](../templates/README.md), animate `metarig` and/or `ScavengerModelArmsOnly/metarig`, export FBX to Unity, and pack the resulting `AnimationClip` into an AssetBundle. See [Lethal Company Rig Reference](LETHAL_COMPANY_RIG_REFERENCE.md) for every verified v81 bone path.
+
+## How priority & suspend/resume work
+
+```mermaid
+sequenceDiagram
+    participant Weapon as Held Weapon (Priority: HeldItem, SuspendWhenPreempted=true)
+    participant API as Y4NGZInteractions
+    participant Slide as Slide / Station (Priority: StationOrMovement)
+
+    Weapon->>API: TryStartInteraction()
+    Note over API: Weapon active on player
+    Slide->>API: TryStartInteraction(PreemptByPriority)
+    API->>Weapon: Suspend (clean restore, handle stays valid)
+    Note over API: Slide / Station active
+    Slide->>API: TryStopInteraction()
+    Note over API: Wait ResumeSettleSeconds (e.g. 0.35s)
+    API->>Weapon: Auto-resume held weapon pose
+```
+
+## Part 2: Building from source & running the full sample
+
+### Prerequisites
+
+- .NET SDK 8 or newer
+- Unity 2022.3.62f1+ (only needed if you want to build the example `BodyWorld` / `DedicatedLocalViewmodel` AssetBundles)
+- A BepInEx 5 Lethal Company profile for in-game testing
+
+### 1. Build and test the API
+
+No local game installation is required — compile references come from public NuGet packages:
 
 ~~~powershell
 dotnet restore Y4NGZInteractions.slnx
@@ -33,86 +135,22 @@ dotnet build Y4NGZInteractions.slnx -c Release --no-restore
 dotnet test Y4NGZInteractions.slnx -c Release --no-build
 ~~~
 
-The game API and Unity compile assemblies come from public packages. A local game installation is not used by restore, build, or unit tests.
-
-`Y4NGZ_GALE_PROFILE` selects the deploy profile (`-p:TestProfileRoot` overrides it).
-An opt-in Release deployment (`-p:EnableProfileDeploy=true`) fails without a
-profile unless `-p:DeployTarget` supplies a destination. The
-`release/stage-y4ngz-interactions.ps1` stager needs no profile: unlike sink-based
-stagers, it passes `-p:EnableProfileDeploy=false` and packages the build output.
-Compile references are public packages, so no installed-profile fallback is
-needed; ordinary Release builds keep deployment disabled.
-
-## 2. Build the clean-room example bundles
-
-Open examples/UnityProject in Unity 2022.3.62f1. Use:
-
-Y4NGZ Interactions > Build All Examples
-
-The editor creates:
-
-- a BodyWorld controller and clip authored against the clean-room proxy hierarchy;
-- a DedicatedLocalViewmodel prefab with a custom rig, camera anchor, controller, simple prop, and clip;
-- schema-2 manifests;
-- AssetBundles in examples/GeneratedBundles.
-
-The proxy uses primitive geometry and original repository-authored assets. It contains no extracted game model, texture, controller, clip, or consumer asset.
-
-Run the Unity EditMode contract tests before leaving the project:
-
-Window > General > Test Runner > EditMode > Run All
-
-## 3. Build the sample consumer
+### 2. Build the sample consumer
 
 ~~~powershell
 dotnet build examples/SampleConsumer/Y4NGZInteractions.SampleConsumer.csproj -c Release
 ~~~
 
-The sample references the API project and public packages. Its build does not deploy automatically.
+Copy `src/Y4NGZInteractions/bin/Release/Y4NGZInteractions.dll` and `examples/SampleConsumer/bin/Release/Y4NGZInteractions.SampleConsumer.dll` into `BepInEx/plugins/`.
 
-## 4. Install in a clean profile
+- Press **F5** in-game to immediately test the code-first `PlayableOverlay` wave (zero AssetBundles needed!).
+- Press **F8** to stop the active interaction.
 
-Both DLLs go into the profile's plugin directory, `BepInEx/plugins/` (a subfolder per plugin is fine). Copy:
+### 3. (Optional) Build the Unity example bundles for F6 / F7 / F9
 
-- src/Y4NGZInteractions/bin/Release/Y4NGZInteractions.dll
-- examples/SampleConsumer/bin/Release/Y4NGZInteractions.SampleConsumer.dll
-- the generated example bundles and JSON manifests, kept together in an `ExamplePayload` directory beside the sample DLL. The sample expects `body-world.manifest.json` and `local-viewmodel.manifest.json` plus the bundle directories inside it; if you place the payload elsewhere, set **Example Asset Root** in the sample's BepInEx config.
+1. Open `examples/UnityProject` in Unity 2022.3.
+2. Run **Y4NGZ Interactions > Build All Examples** to generate `body/example_body`, `viewmodel/example_viewmodel`, and their schema-2 manifests under `examples/GeneratedBundles`.
+3. Copy `examples/GeneratedBundles` into an `ExamplePayload` folder beside `Y4NGZInteractions.SampleConsumer.dll`.
+4. Test **F6** (`DedicatedLocalViewmodel`), **F7** (`BodyWorld` with `RejectIfBusy`), and **F9** (`BodyWorld` with `InterruptExisting`).
 
-## 5. Exercise both paths
-
-The sample owns its hotkeys and diagnostic logging; the production API has no hotkey dependency. The sample's hotkeys (full details in [the sample's README](../examples/SampleConsumer/README.md)):
-
-- **F6** broadcasts the local-viewmodel example for the initiating player.
-- **F7** broadcasts BodyWorld with RejectIfBusy.
-- **F8** stops the last local handle.
-- **F9** broadcasts BodyWorld with InterruptExisting.
-
-Work through:
-
-- Start the dedicated viewmodel example on the local player (F6).
-- Start BodyWorld on the local player (F7).
-- In multiplayer, broadcast the sample message and start BodyWorld for a remote player.
-- Stop by handle (F8), repeat cycles, and test RejectIfBusy (F7) and InterruptExisting (F9).
-- Confirm the completion event appears only after the camera, arms, rig, animator, and prop are restored.
-
-## 6. Integrate
-
-Copy the pack construction and request code, choose a stable PackId, and keep the returned handle. For multiplayer presentation, use your mod's networking so every relevant client calls TryStartInteraction with its local PlayerControllerB for the intended network player.
-
-## Depending on the released package
-
-When you ship a mod that uses this API, depend on the released package instead of building from source:
-
-- **Thunderstore dependency**: add `y4ngz313-Y4NGZInteractions-1.0.7` to your mod's `manifest.json` dependencies so mod managers install the API automatically.
-- **BepInEx load order**: declare the dependency on the plugin GUID so your plugin loads after the API is initialized:
-
-~~~csharp
-[BepInDependency("com.y4ngz.interactions", BepInDependency.DependencyFlags.HardDependency)]
-[BepInPlugin("your.mod.guid", "YourMod", "1.0.0")]
-public class YourPlugin : BaseUnityPlugin { ... }
-~~~
-
-  Calling the API before it initializes returns the stable failure reason `interaction_animation_api_not_initialized`.
-- **Compile-time reference**: reference `Y4NGZInteractions.dll` from the downloaded Thunderstore package (or a source build) with `<Reference>` or an assembly directory convention; the DLL is the entire public surface. Set `Private=false` / `ExcludeAssets="runtime"` so your build does not copy a second copy of the DLL into your plugin folder.
-
-Next: [Authoring Guide](AUTHORING_GUIDE.md).
+Next: [API Reference](API_REFERENCE.md) or [Authoring Guide](AUTHORING_GUIDE.md).

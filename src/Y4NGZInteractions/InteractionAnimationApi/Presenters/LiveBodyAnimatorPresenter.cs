@@ -17,7 +17,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
     /// and emote animations. The visible arms stay LC's real <c>thisPlayerModelArms</c>, kept
     /// camera-matched by vanilla code. No duplicate rig, no per-frame transform copying.
     /// </summary>
-    internal sealed class LiveBodyAnimatorPresenter : IInteractionPresenter, IInteractionPostAnimationFrameSource
+    internal sealed class LiveBodyAnimatorPresenter :
+        IInteractionPresenter,
+        IInteractionPostAnimationFrameSource,
+        IInteractionPreflightCleanup,
+        IInteractionPlaybackSpeedControl,
+        IInteractionPresentationAccessors
     {
         private const float CameraDisplacementGuardThreshold = 1.25f;
         private const float CameraRotationResidueThresholdDegrees = 0.02f;
@@ -38,9 +43,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         // past that glide before it is treated as a desynced viewpoint. A tick count made the
         // guard fire after only ~0.2 seconds on high-refresh-rate clients.
         private const float StanceViewpointMismatchSecondsRequired = 0.5f;
-        // Frames the baseline capture may wait for an in-flight crouch glide to land. Vanilla's
-        // glide runs roughly a quarter second, and the guard simply stays disabled meanwhile.
-        private const int CameraBaselineDeferralFrames = 4;
+        // Max wall-time window the baseline capture may wait for an in-flight crouch glide to land.
+        // Vanilla's glide runs ~0.25-0.30s regardless of FPS; using seconds avoids exhausting a
+        // 4-frame counter in 33 ms on 120+ FPS clients.
+        private const float CameraBaselineDeferralMaxSeconds = 0.35f;
+        private const float RemoteTeleportDeltaClampMeters = 2.0f;
         // Remote-player locomotion thresholds. Vanilla never replicates isWalking/isSprinting
         // (both are written only inside the owner-gated block of PlayerControllerB.Update), and
         // a remote body is moved by assigning transform.localPosition — CharacterController
@@ -129,6 +136,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         // game log. AssetBundle.GetAllLoadedAssetBundles lets later sessions reuse these; this
         // set gives plugin shutdown one explicit owner for unloading them.
         private static readonly HashSet<AssetBundle> RetainedBundles = new HashSet<AssetBundle>();
+        private static readonly Dictionary<string, AssetBundle> RetainedBundlesByPath =
+            new Dictionary<string, AssetBundle>(StringComparer.OrdinalIgnoreCase);
+        private static bool xrActiveResolved;
+        private static Func<bool> xrDeviceActiveReader;
         private static bool visorHierarchyLogged;
         private readonly List<RigBuilderState> suppressedRigBuilders = new List<RigBuilderState>();
         private readonly List<ExternalCameraRendererProbe> externalCameraRendererProbes =
@@ -137,10 +148,13 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private InteractionAnimationContext context;
         private Animator bodyAnimator;
         private AssetBundle bundle;
+        private string bundleResolvedPath;
         private bool ownsBundle;
         private AssetBundle clipPackBundle;
+        private string clipPackBundleResolvedPath;
         private bool ownsClipPackBundle;
         private RuntimeAnimatorController appliedController;
+        private AnimatorOverrideController ownedOverrideController;
         private AnimatorStateSnapshot snapshot;
         private TransformPoseSnapshot rigControlPoseSnapshot;
         private Transform rigControlRoot;
@@ -219,7 +233,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private bool cameraGuardRequestedStop;
         // Baseline capture deferral: a capture taken mid crouch-glide memorizes an intermediate
         // height that then becomes the next session's starting point.
-        private int cameraBaselineDeferredFramesRemaining;
+        private float cameraBaselineDeferredSecondsRemaining;
         private bool cameraBaselineDeferralLogged;
         private bool hasLastSyncedCrouchState;
         private bool lastSyncedCrouchState;
@@ -253,6 +267,44 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
         float IInteractionPostAnimationFrameSource.SessionWeight =>
             layerWeights != null ? layerWeights.SessionWeight : 0f;
+
+        public Transform PrimaryPropTransform => propInstance != null ? propInstance.transform : null;
+
+        public Transform SecondaryPropTransform =>
+            propBodyCopy.CopyObject != null ? propBodyCopy.CopyObject.transform : null;
+
+        public Transform ViewmodelRootTransform => null;
+
+        public void AbortPreflight()
+        {
+            if (active)
+                return;
+            CleanupFailedStart();
+        }
+
+        public bool TrySetPlaybackSpeed(float speed)
+        {
+            if (!active || bodyAnimator == null || float.IsNaN(speed) ||
+                float.IsInfinity(speed) || speed < 0f)
+            {
+                return false;
+            }
+            try
+            {
+                bodyAnimator.speed = speed;
+                if (propInstance != null)
+                {
+                    Animator propAnimator = propInstance.GetComponentInChildren<Animator>(true);
+                    if (propAnimator != null)
+                        propAnimator.speed = speed;
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         private ManualLogSource RestoreLogger =>
             context?.Logger ?? InteractionAnimationApiRestoreDiagnostics.StaticLogger;
@@ -346,6 +398,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return false;
             }
 
+            if (!string.IsNullOrWhiteSpace(path) &&
+                RetainedBundlesByPath.TryGetValue(path, out AssetBundle cachedByPath) &&
+                cachedByPath != null)
+            {
+                loaded = cachedByPath;
+                return true;
+            }
+
             if (!string.IsNullOrWhiteSpace(internalName))
             {
                 foreach (AssetBundle candidate in AssetBundle.GetAllLoadedAssetBundles())
@@ -354,6 +414,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         string.Equals(candidate.name, internalName, StringComparison.OrdinalIgnoreCase))
                     {
                         loaded = candidate;
+                        if (!string.IsNullOrWhiteSpace(path))
+                            RetainedBundlesByPath[path] = candidate;
                         return true;
                     }
                 }
@@ -373,6 +435,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             RetainedBundles.Add(loaded);
+            RetainedBundlesByPath[path] = loaded;
             return true;
         }
 
@@ -442,11 +505,15 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             this.context = context;
             bodyAnimator = context.Request.Player.playerBodyAnimator;
-            // #660: An external camera/visor owner supersedes any outgoing restore pin's visor
-            // follow. First-person successors keep it: the pin still moves the camera for its
-            // remaining LateUpdates and the follow reads the live target point.
-            if (LocalCameraOwnedExternally && IsLocalPlayer(context.Request.Player))
-                LocalCameraPositionStabilizer.RelinquishVisorFollows();
+            // #660: Cancel any lingering deferred restore pin from a prior session on this camera
+            // before capturing the baseline so Session B never stacks stabilizers or gets pulled by
+            // Session A's 2-LateUpdate release window.
+            if (IsLocalPlayer(context.Request.Player))
+            {
+                if (LocalCameraOwnedExternally)
+                    LocalCameraPositionStabilizer.RelinquishVisorFollows();
+                LocalCameraPositionStabilizer.CancelExistingPins(context.Request.Player.gameplayCamera);
+            }
             // A new session supersedes any empty-hands watch still running from the last Stop.
             DisarmPostSessionWatcher();
             // This must be the first session-state capture: the guard reference represents the
@@ -598,7 +665,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return;
             }
 
-            RetryDeferredCameraBaselineCapture();
+            RetryDeferredCameraBaselineCapture(deltaTime);
             DetectUnsafeCameraDisplacement(deltaTime);
             if (requestedStopReason.HasValue)
                 return;
@@ -684,7 +751,33 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         /// them must stand down rather than fight the external owner for the same transform.
         /// </summary>
         private bool LocalCameraOwnedExternally =>
-            context?.Manifest?.body?.localCameraOwnedExternally == true;
+            context?.Manifest?.body?.localCameraOwnedExternally == true || IsXrDeviceActive();
+
+        private static bool IsXrDeviceActive()
+        {
+            if (!xrActiveResolved)
+            {
+                xrActiveResolved = true;
+                try
+                {
+                    Type xrSettingsType = Type.GetType(
+                        "UnityEngine.XR.XRSettings, UnityEngine.XRModule");
+                    System.Reflection.PropertyInfo prop = xrSettingsType?.GetProperty(
+                        "isDeviceActive",
+                        System.Reflection.BindingFlags.Public |
+                        System.Reflection.BindingFlags.Static);
+                    if (prop != null && prop.PropertyType == typeof(bool))
+                    {
+                        xrDeviceActiveReader = (Func<bool>)Delegate.CreateDelegate(
+                            typeof(Func<bool>), prop.GetGetMethod());
+                    }
+                }
+                catch { }
+            }
+
+            try { return xrDeviceActiveReader != null && xrDeviceActiveReader(); }
+            catch { return false; }
+        }
 
         private bool PreserveGameplayCamera =>
             context?.Manifest?.body?.preserveGameplayCamera != false;
@@ -743,8 +836,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             if (stanceTransitionInProgress)
             {
                 if (!deferredRetry)
-                    cameraBaselineDeferredFramesRemaining = CameraBaselineDeferralFrames;
-                if (cameraBaselineDeferredFramesRemaining > 0)
+                    cameraBaselineDeferredSecondsRemaining = CameraBaselineDeferralMaxSeconds;
+                if (cameraBaselineDeferredSecondsRemaining > 0f)
                 {
                     if (!cameraBaselineDeferralLogged)
                     {
@@ -753,7 +846,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                             "[LCInteractionAnimationAPI] live_body.camera_displacement_guard.baseline_deferred: " +
                             $"handle={context.Handle} interaction='{context.Manifest?.interactionId ?? "<none>"}' " +
                             $"candidate_baseline={DescribeVector(candidateBaseline)} " +
-                            $"frames={cameraBaselineDeferredFramesRemaining} " +
+                            $"maxSeconds={cameraBaselineDeferredSecondsRemaining:0.###} " +
                             "reason='stance_transition_in_progress' " +
                             "action='defer_baseline_capture'.");
                     }
@@ -1060,7 +1153,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             hasStanceViewpointLastCrouchState = false;
             stanceViewpointGuardExemptLogged = false;
             cameraGuardRequestedStop = false;
-            cameraBaselineDeferredFramesRemaining = 0;
+            cameraBaselineDeferredSecondsRemaining = 0f;
             cameraBaselineDeferralLogged = false;
         }
 
@@ -1160,7 +1253,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             try
             {
                 cameraPositionStabilizer =
-                    player.gameplayCamera.gameObject.AddComponent<LocalCameraPositionStabilizer>();
+                    LocalCameraPositionStabilizer.GetOrCreate(player.gameplayCamera.gameObject);
                 cameraPositionStabilizer.InitializeStanceRelative(
                     player.transform,
                     player.gameplayCamera.transform,
@@ -1169,6 +1262,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     crouchingAtCapture,
                     VanillaCameraCrouchedPlayerLocalRestHeight,
                     VanillaCameraPlayerLocalRestExpectation.y);
+                cameraPositionStabilizer.HoldAtContainerLevel(
+                    SafeCameraContainerTransform(player));
                 if (TelemetryLoggingEnabled) context?.Logger?.LogInfo(
                     "[LCInteractionAnimationAPI] live_body.local_camera_stabilizer_started: " +
                     $"handle={context.Handle} playerLocalPosition={cameraPlayerLocalPositionAtStart} " +
@@ -1294,8 +1389,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             {
                 if (restoreSessionEntryRotation)
                     stabilizer.ApplyNow();
-                stabilizer.enabled = false;
-                UnityEngine.Object.Destroy(stabilizer);
+                // Keep the component alive and disabled rather than calling Object.Destroy:
+                // same-frame weapon swaps / InterruptExisting call GetComponent<LocalCameraRotationStabilizer>()
+                // and would otherwise grab a pending-destroy component that Unity destroys at end-of-frame.
+                stabilizer.Deactivate();
                 if (TelemetryLoggingEnabled) context?.Logger?.LogInfo(
                     "[LCInteractionAnimationAPI] live_body.camera_rotation_stabilizer_stopped: " +
                     $"handle={(context != null ? context.Handle.ToString() : "<none>")} " +
@@ -1353,7 +1450,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 if (cameraPositionStabilizer == null)
                 {
                     cameraPositionStabilizer =
-                        player.gameplayCamera.gameObject.AddComponent<LocalCameraPositionStabilizer>();
+                        LocalCameraPositionStabilizer.GetOrCreate(player.gameplayCamera.gameObject);
                 }
 
                 cameraPositionStabilizer.Initialize(
@@ -2282,19 +2379,27 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
         /// <summary>
         /// Completes a baseline capture that was deferred at session start because a crouch
-        /// glide was in flight. Runs at most <see cref="CameraBaselineDeferralFrames"/> ticks;
-        /// the last attempt captures unconditionally (flagging the baseline when the glide is
+        /// glide was in flight. Runs for at most <see cref="CameraBaselineDeferralMaxSeconds"/>;
+        /// the final attempt captures unconditionally (flagging the baseline when the glide is
         /// somehow still running) so the displacement guard never stays disabled for a session.
         /// </summary>
-        private void RetryDeferredCameraBaselineCapture()
+        private void RetryDeferredCameraBaselineCapture(float deltaTime)
         {
-            if (hasCameraPlayerLocalBaseline || cameraBaselineDeferredFramesRemaining <= 0)
+            if (hasCameraPlayerLocalBaseline || cameraBaselineDeferredSecondsRemaining <= 0f)
                 return;
 
-            cameraBaselineDeferredFramesRemaining--;
+            float step = deltaTime > 0f && !float.IsNaN(deltaTime) && !float.IsInfinity(deltaTime)
+                ? deltaTime
+                : 0.016f;
+            cameraBaselineDeferredSecondsRemaining =
+                Mathf.Max(0f, cameraBaselineDeferredSecondsRemaining - step);
             CaptureLocalCameraBaseline(deferredRetry: true);
             if (hasCameraPlayerLocalBaseline)
+            {
                 StartLocalCameraPositionStabilizer(context?.Manifest?.body);
+                if (cameraRotationStabilizer == null)
+                    StartLocalCameraRotationStabilizer();
+            }
         }
 
         private void DetectUnsafeCameraDisplacement(float deltaTime)
@@ -3010,8 +3115,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         delta.z,
                         CameraChainLocalResidueToleranceMeters);
                 residue = residue ||
-                    ChainTargetHasResidue(
-                        player, "localArmsTransform", SafeLocalArmsTransform(player)) ||
+                    (!cameraLocalOwnedExternally &&
+                     ChainTargetHasResidue(
+                         player, "localArmsTransform", SafeLocalArmsTransform(player))) ||
                     ChainTargetHasResidue(
                         player, "playerModelArmsMetarig", SafeArmsMetarigTransform(player));
                 if (!residue && !SeamLoggingEnabled)
@@ -3809,12 +3915,22 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         {
                             Vector3 delta = localPosition - remoteLocomotionLastLocalPosition;
                             delta.y = 0f;
-                            float rawSpeed = delta.magnitude / sampleSeconds;
-                            remoteLocomotionSmoothedSpeed = Mathf.Lerp(
-                                remoteLocomotionSmoothedSpeed,
-                                rawSpeed,
-                                Mathf.Clamp01(sampleSeconds * RemoteSpeedSmoothingPerSecond));
-                            horizontalSpeed = remoteLocomotionSmoothedSpeed;
+                            float horizontalDelta = delta.magnitude;
+                            if (horizontalDelta > RemoteTeleportDeltaClampMeters)
+                            {
+                                // Ignore single-frame teleports (ship entrance / spawn snap) so
+                                // remote locomotion does not falsely spike into Sprinting.
+                                horizontalSpeed = remoteLocomotionSmoothedSpeed;
+                            }
+                            else
+                            {
+                                float rawSpeed = horizontalDelta / sampleSeconds;
+                                remoteLocomotionSmoothedSpeed = Mathf.Lerp(
+                                    remoteLocomotionSmoothedSpeed,
+                                    rawSpeed,
+                                    Mathf.Clamp01(sampleSeconds * RemoteSpeedSmoothingPerSecond));
+                                horizontalSpeed = remoteLocomotionSmoothedSpeed;
+                            }
                         }
                     }
 
@@ -4466,11 +4582,29 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             StopExternalCameraPresentationDiagnostics();
             StopLocalVisorHardGlue();
             GameNetcodeStuff.PlayerControllerB player = context?.Request?.Player;
+            bool playerDeadAtStop = stopReason == InteractionAnimationStopReason.PlayerDied;
+            bool playerInSpecialOrLadderAtStop = false;
+            if (player != null)
+            {
+                try
+                {
+                    if (player.isPlayerDead)
+                        playerDeadAtStop = true;
+                    playerInSpecialOrLadderAtStop =
+                        player.isClimbingLadder ||
+                        (player.inSpecialInteractAnimation &&
+                         context?.Manifest?.body?.stopOnVanillaSpecialAnimation != false);
+                }
+                catch { }
+            }
+            bool skipCameraSeamPinAndSnaps = playerDeadAtStop || playerInSpecialOrLadderAtStop;
+
             InteractionAnimationApiRestoreDiagnostics.NotifyStop(player, propInstance);
-            StartRestoreScopedCameraPositionStabilizer();
+            if (!skipCameraSeamPinAndSnaps)
+                StartRestoreScopedCameraPositionStabilizer();
             double setupMs = LapMilliseconds(seamTiming);
             CameraRotationSnapshot stopCameraRotation = CaptureSeamCameraRotation("stop");
-            StopLocalCameraRotationStabilizer(restoreSessionEntryRotation: true);
+            StopLocalCameraRotationStabilizer(restoreSessionEntryRotation: !skipCameraSeamPinAndSnaps);
             double cameraCaptureMs = LapMilliseconds(seamTiming);
             VisorPoseSnapshot stopVisorPose = CaptureSeamVisorPose("stop");
             double visorCaptureMs = LapMilliseconds(seamTiming);
@@ -4506,18 +4640,24 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 InteractionAnimationApiRestoreDiagnostics.IkBakeProbePhasePreRestoreBuild);
             double ikProbeMs = LapMilliseconds(seamTiming);
             RestoreLiveRigBuilders();
-            InteractionAnimationApiRestoreDiagnostics.LogRigAnimatorStates(
-                bodyAnimator,
-                "before_build");
-            RebuildRigBuilders("restore");
-            InteractionAnimationApiRestoreDiagnostics.LogRigAnimatorStates(
-                bodyAnimator,
-                "after_build");
+            if (animatorRestored && !playerDeadAtStop)
+            {
+                InteractionAnimationApiRestoreDiagnostics.LogRigAnimatorStates(
+                    bodyAnimator,
+                    "before_build");
+                RebuildRigBuilders("restore");
+                InteractionAnimationApiRestoreDiagnostics.LogRigAnimatorStates(
+                    bodyAnimator,
+                    "after_build");
+            }
             double rigBuildMs = LapMilliseconds(seamTiming);
             // #660: Restore seam poses here; final visor position glue follows the pin below.
-            ReapplySeamCameraRotation(stopCameraRotation, "stop", animatorRestored);
-            ReapplySeamVisorPose(stopVisorPose, "stop", animatorRestored);
-            if (animatorRestored)
+            if (!skipCameraSeamPinAndSnaps)
+            {
+                ReapplySeamCameraRotation(stopCameraRotation, "stop", animatorRestored);
+                ReapplySeamVisorPose(stopVisorPose, "stop", animatorRestored);
+            }
+            if (animatorRestored && !skipCameraSeamPinAndSnaps)
             {
                 // Position snap must run before the arms glue: the glue derives camera-container
                 // and local-arms positions from the arms metarig, so it has to read the healed
@@ -4528,9 +4668,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             double seamGlueMs = LapMilliseconds(seamTiming);
             // Snapshot restoration evaluates before the RigBuilder graph is rebuilt. A second
             // zero-delta evaluation closes the same one-frame hole on teardown.
-            try { bodyAnimator?.Update(0f); } catch { }
+            if (animatorRestored && !playerDeadAtStop)
+                try { bodyAnimator?.Update(0f); } catch { }
             double animatorUpdateMs = LapMilliseconds(seamTiming);
-            EvaluateRigBuilders("restore");
+            if (animatorRestored && !playerDeadAtStop)
+                EvaluateRigBuilders("restore");
             double rigEvaluateMs = LapMilliseconds(seamTiming);
             // #41: Stop runs from the host LateUpdate, after vanilla's LateUpdate and after the
             // early metarig-root owner pass. The evaluation just above re-applies the restored
@@ -4538,7 +4680,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             // before it read a chain those evaluations then re-posed. Run both owners on the
             // final pose and glue the arms once more so the rendered restore frame matches what
             // vanilla will produce next frame — no one-frame pop.
-            if (animatorRestored)
+            if (animatorRestored && !skipCameraSeamPinAndSnaps)
             {
                 ApplySeamOwnersAndArmsGlue("stop");
                 // #41 (round-18c seam log): the pristine chain snap above restores the PREFAB
@@ -4555,14 +4697,18 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             // Keep the camera pinned through two final LateUpdates. Destroying the guard on the
             // controller-restore frame exposed one small viewpoint snap while the vanilla camera
             // parent settled on the following frame.
-            StopLocalCameraPositionStabilizer(restorePosition: true, deferRelease: true);
+            StopLocalCameraPositionStabilizer(
+                restorePosition: !skipCameraSeamPinAndSnaps && animatorRestored,
+                deferRelease: !skipCameraSeamPinAndSnaps && animatorRestored);
             // #660: Last transform write of Stop: the earlier visor restore preceded the chain
             // snap, evaluations and pin, and Stop entry removed the active onBeforeRender glue.
-            GlueSeamVisorToFinalCameraPose(player, "stop_final");
+            if (!skipCameraSeamPinAndSnaps && animatorRestored)
+                GlueSeamVisorToFinalCameraPose(player, "stop_final");
             // After the last transform write: R is the finished restore. P0 goes back on the rig
             // now when this frame's animation pass already ran, otherwise at the runner's first
             // pass, and ExitPoseBlendRunner carries it into the live vanilla pose.
             ExitPoseBlend.Arm(exitPoseBlend, animatorRestored);
+            DestroyOwnedOverrideController();
             InteractionAnimationApiRestoreDiagnostics.NotifyRestoreCompleted(player);
             ReleaseBundle(retainOwnedBundles: stopReason != InteractionAnimationStopReason.Shutdown);
             double cleanupMs = LapMilliseconds(seamTiming);
@@ -4832,6 +4978,16 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return false;
             }
 
+            if (!string.IsNullOrWhiteSpace(bundlePath) &&
+                RetainedBundlesByPath.TryGetValue(bundlePath, out AssetBundle cachedByPath) &&
+                cachedByPath != null)
+            {
+                bundle = cachedByPath;
+                bundleResolvedPath = bundlePath;
+                ownsBundle = false;
+                return true;
+            }
+
             if (!string.IsNullOrWhiteSpace(bundleInternalName))
             {
                 foreach (AssetBundle loadedBundle in AssetBundle.GetAllLoadedAssetBundles())
@@ -4840,6 +4996,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         string.Equals(loadedBundle.name, bundleInternalName, StringComparison.OrdinalIgnoreCase))
                     {
                         bundle = loadedBundle;
+                        bundleResolvedPath = bundlePath;
+                        if (!string.IsNullOrWhiteSpace(bundlePath))
+                            RetainedBundlesByPath[bundlePath] = loadedBundle;
                         ownsBundle = false;
                         return true;
                     }
@@ -4862,6 +5021,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return false;
             }
 
+            bundleResolvedPath = bundlePath;
             ownsBundle = true;
             if (TelemetryLoggingEnabled) context.Logger?.LogInfo(
                 "[LCInteractionAnimationAPI] live_body.bundle_loaded: " +
@@ -5044,7 +5204,16 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return false;
             }
 
-            if (!string.IsNullOrWhiteSpace(pack.bundleInternalName))
+            if (!string.IsNullOrWhiteSpace(bundlePath) &&
+                RetainedBundlesByPath.TryGetValue(bundlePath, out AssetBundle cachedClipBundle) &&
+                cachedClipBundle != null)
+            {
+                clipPackBundle = cachedClipBundle;
+                clipPackBundleResolvedPath = bundlePath;
+                ownsClipPackBundle = false;
+            }
+
+            if (clipPackBundle == null && !string.IsNullOrWhiteSpace(pack.bundleInternalName))
             {
                 foreach (AssetBundle loadedBundle in AssetBundle.GetAllLoadedAssetBundles())
                 {
@@ -5052,6 +5221,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         string.Equals(loadedBundle.name, pack.bundleInternalName, StringComparison.OrdinalIgnoreCase))
                     {
                         clipPackBundle = loadedBundle;
+                        clipPackBundleResolvedPath = bundlePath;
+                        if (!string.IsNullOrWhiteSpace(bundlePath))
+                            RetainedBundlesByPath[bundlePath] = loadedBundle;
                         ownsClipPackBundle = false;
                         break;
                     }
@@ -5076,6 +5248,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     return false;
                 }
 
+                clipPackBundleResolvedPath = bundlePath;
                 ownsClipPackBundle = true;
             }
 
@@ -5090,6 +5263,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 AnimationClip packClip = clipPackBundle.LoadAsset<AnimationClip>(entry.clip);
                 if (packClip == null)
                 {
+                    UnityEngine.Object.Destroy(overrideController);
                     reason = "live_body.clip_pack_clip_missing:" + entry.clip;
                     context.Logger?.LogWarning(
                         "[LCInteractionAnimationAPI] live_body.clip_pack_clip_missing: " +
@@ -5106,10 +5280,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             if (applied == 0)
             {
+                UnityEngine.Object.Destroy(overrideController);
                 reason = "live_body.clip_pack_no_overrides_applied";
                 return false;
             }
 
+            ownedOverrideController = overrideController;
             controllerToApply = overrideController;
             if (TelemetryLoggingEnabled) context.Logger?.LogInfo(
                 "[LCInteractionAnimationAPI] live_body.clip_pack_applied: " +
@@ -5446,19 +5622,54 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             return action;
         }
 
-        private void SuppressLiveRigBuilders()
+        // Collects ONLY vanilla player rig builders (body animator root + FP arms metarig root),
+        // leaving third-party replacement models, cosmetics, and VR IK RigBuilders untouched.
+        private List<Behaviour> CollectVanillaRigBuilders()
         {
-            Transform playerRoot = context?.Request?.Player != null
-                ? context.Request.Player.transform
-                : null;
-            if (playerRoot == null)
-                return;
+            var result = new List<Behaviour>(2);
+            var seen = new HashSet<Behaviour>();
+            GameNetcodeStuff.PlayerControllerB player = context?.Request?.Player;
+            Transform bodyRoot = bodyAnimator != null
+                ? bodyAnimator.transform
+                : (player?.playerBodyAnimator != null ? player.playerBodyAnimator.transform : null);
+            Transform armsRoot = player?.playerModelArmsMetarig;
 
-            Behaviour[] behaviours = playerRoot.GetComponentsInChildren<Behaviour>(true);
+            if (bodyRoot != null)
+                CollectRigBuildersOnBranch(bodyRoot, seen, result);
+            if (armsRoot != null)
+                CollectRigBuildersOnBranch(armsRoot, seen, result);
+            if (result.Count == 0 && player != null && player.transform != null)
+            {
+                Transform scavengerModel = player.transform.Find("ScavengerModel");
+                if (scavengerModel != null)
+                    CollectRigBuildersOnBranch(scavengerModel, seen, result);
+            }
+            return result;
+        }
+
+        private static void CollectRigBuildersOnBranch(
+            Transform root,
+            HashSet<Behaviour> seen,
+            List<Behaviour> output)
+        {
+            if (root == null)
+                return;
+            Behaviour[] behaviours = root.GetComponentsInChildren<Behaviour>(true);
             for (int i = 0; i < behaviours.Length; i++)
             {
                 Behaviour behaviour = behaviours[i];
-                if (behaviour == null || !behaviour.enabled || !IsRigBuilderComponent(behaviour))
+                if (behaviour != null && IsRigBuilderComponent(behaviour) && seen.Add(behaviour))
+                    output.Add(behaviour);
+            }
+        }
+
+        private void SuppressLiveRigBuilders()
+        {
+            List<Behaviour> behaviours = CollectVanillaRigBuilders();
+            for (int i = 0; i < behaviours.Count; i++)
+            {
+                Behaviour behaviour = behaviours[i];
+                if (behaviour == null || !behaviour.enabled)
                     continue;
 
                 suppressedRigBuilders.Add(new RigBuilderState(behaviour));
@@ -5489,18 +5700,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         // RigBuilder.Build() must run after every controller change (apply and restore).
         private void RebuildRigBuilders(string phase)
         {
-            Transform playerRoot = context?.Request?.Player != null
-                ? context.Request.Player.transform
-                : null;
-            if (playerRoot == null)
-                return;
-
+            List<Behaviour> behaviours = CollectVanillaRigBuilders();
             int rebuilt = 0;
-            Behaviour[] behaviours = playerRoot.GetComponentsInChildren<Behaviour>(true);
-            for (int i = 0; i < behaviours.Length; i++)
+            for (int i = 0; i < behaviours.Count; i++)
             {
                 Behaviour behaviour = behaviours[i];
-                if (behaviour == null || !IsRigBuilderComponent(behaviour))
+                if (behaviour == null)
                     continue;
 
                 try
@@ -5534,19 +5739,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
         private void EvaluateRigBuilders(string phase)
         {
-            Transform playerRoot = context?.Request?.Player != null
-                ? context.Request.Player.transform
-                : null;
-            if (playerRoot == null)
-                return;
-
+            List<Behaviour> behaviours = CollectVanillaRigBuilders();
             int evaluated = 0;
-            Behaviour[] behaviours = playerRoot.GetComponentsInChildren<Behaviour>(true);
-            for (int i = 0; i < behaviours.Length; i++)
+            for (int i = 0; i < behaviours.Count; i++)
             {
                 Behaviour behaviour = behaviours[i];
-                if (behaviour == null || !behaviour.isActiveAndEnabled ||
-                    !IsRigBuilderComponent(behaviour))
+                if (behaviour == null || !behaviour.isActiveAndEnabled)
                 {
                     continue;
                 }
@@ -7216,28 +7414,52 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             return -1;
         }
 
+        private void DestroyOwnedOverrideController()
+        {
+            AnimatorOverrideController controller = ownedOverrideController;
+            ownedOverrideController = null;
+            if (controller != null)
+            {
+                try { UnityEngine.Object.Destroy(controller); } catch { }
+            }
+        }
+
         private void ReleaseBundle(bool retainOwnedBundles = false)
         {
             if (bundle != null && ownsBundle)
             {
                 if (retainOwnedBundles)
+                {
                     RetainedBundles.Add(bundle);
+                    if (!string.IsNullOrWhiteSpace(bundleResolvedPath))
+                        RetainedBundlesByPath[bundleResolvedPath] = bundle;
+                }
                 else
+                {
                     bundle.Unload(false);
+                }
             }
 
             bundle = null;
+            bundleResolvedPath = null;
             ownsBundle = false;
 
             if (clipPackBundle != null && ownsClipPackBundle)
             {
                 if (retainOwnedBundles)
+                {
                     RetainedBundles.Add(clipPackBundle);
+                    if (!string.IsNullOrWhiteSpace(clipPackBundleResolvedPath))
+                        RetainedBundlesByPath[clipPackBundleResolvedPath] = clipPackBundle;
+                }
                 else
+                {
                     clipPackBundle.Unload(false);
+                }
             }
 
             clipPackBundle = null;
+            clipPackBundleResolvedPath = null;
             ownsClipPackBundle = false;
         }
 
@@ -7254,6 +7476,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             RetainedBundles.Clear();
+            RetainedBundlesByPath.Clear();
         }
 
         private void CleanupFailedStart()
@@ -7265,6 +7488,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             StopLocalCameraRotationStabilizer(restoreSessionEntryRotation: true);
             StopLocalCameraPositionStabilizer(restorePosition: true, deferRelease: false);
             RestoreLiveRigBuilders();
+            DestroyOwnedOverrideController();
             ReleaseBundle();
             bodyAnimator = null;
             appliedController = null;
@@ -7691,6 +7915,53 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         // writing the visor. Static because the superseding session runs on another presenter.
         private static int visorFollowEpoch;
 
+        internal static LocalCameraPositionStabilizer GetOrCreate(GameObject host)
+        {
+            if (host == null)
+                return null;
+            LocalCameraPositionStabilizer[] existing =
+                host.GetComponents<LocalCameraPositionStabilizer>();
+            LocalCameraPositionStabilizer reusable = null;
+            for (int i = 0; i < existing.Length; i++)
+            {
+                if (existing[i] == null)
+                    continue;
+                if (reusable == null)
+                {
+                    reusable = existing[i];
+                }
+                else
+                {
+                    existing[i].CancelImmediately();
+                }
+            }
+            if (reusable == null)
+                reusable = host.AddComponent<LocalCameraPositionStabilizer>();
+            reusable.enabled = true;
+            return reusable;
+        }
+
+        internal static void CancelExistingPins(Camera camera)
+        {
+            if (camera == null)
+                return;
+            LocalCameraPositionStabilizer[] existing =
+                camera.gameObject.GetComponents<LocalCameraPositionStabilizer>();
+            for (int i = 0; i < existing.Length; i++)
+            {
+                if (existing[i] != null)
+                    existing[i].CancelImmediately();
+            }
+        }
+
+        internal void CancelImmediately()
+        {
+            releaseCallback = null;
+            releaseLateUpdates = -1;
+            ClearVisorFollow();
+            enabled = false;
+        }
+
         internal void Initialize(
             Transform playerRoot,
             Transform cameraTransform,
@@ -7947,7 +8218,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         break;
                     case CameraPinLateUpdateStep.DestroyPin:
                         ClearVisorFollow();
-                        UnityEngine.Object.Destroy(this);
+                        releaseCallback = null;
+                        releaseLateUpdates = -1;
+                        enabled = false;
                         break;
                 }
             }
@@ -7978,6 +8251,13 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             Application.onBeforeRender += ApplyNow;
             beforeRenderSubscribed = true;
             ApplyNow();
+        }
+
+        internal void Deactivate()
+        {
+            UnsubscribeBeforeRender();
+            cameraTransform = null;
+            enabled = false;
         }
 
         internal void ApplyNow()

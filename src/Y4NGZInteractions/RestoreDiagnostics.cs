@@ -469,6 +469,43 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             catch { }
         }
 
+        internal static void PruneDestroyedPlayers()
+        {
+            PruneDeadKeys(PristineThirdPersonRigPoses);
+            PruneDeadKeys(PristineCameraChainPoses);
+            PruneDeadKeys(ActiveRemoteRigProbeIds);
+            if (IkBakeProbeAwakeLoggedPlayers.Count > 0)
+            {
+                var deadSet = new List<PlayerControllerB>();
+                foreach (PlayerControllerB player in IkBakeProbeAwakeLoggedPlayers)
+                {
+                    if (player == null)
+                        deadSet.Add(player);
+                }
+                for (int i = 0; i < deadSet.Count; i++)
+                    IkBakeProbeAwakeLoggedPlayers.Remove(deadSet[i]);
+            }
+        }
+
+        private static void PruneDeadKeys<TValue>(Dictionary<PlayerControllerB, TValue> map)
+        {
+            if (map.Count == 0)
+                return;
+            List<PlayerControllerB> dead = null;
+            foreach (PlayerControllerB key in map.Keys)
+            {
+                if (key == null)
+                {
+                    dead ??= new List<PlayerControllerB>();
+                    dead.Add(key);
+                }
+            }
+            if (dead == null)
+                return;
+            for (int i = 0; i < dead.Count; i++)
+                map.Remove(dead[i]);
+        }
+
         internal static void Shutdown()
         {
             initialized = false;
@@ -4298,6 +4335,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         [HarmonyPriority(Priority.First)]
         private static void CaptureBeforePlayerScriptsRun(PlayerControllerB __instance)
         {
+            InteractionAnimationApiRestoreDiagnostics.PruneDestroyedPlayers();
             InteractionAnimationApiRestoreDiagnostics
                 .CapturePristineThirdPersonRigPoseAtPlayerAwake(__instance);
             InteractionAnimationApiRestoreDiagnostics

@@ -21,6 +21,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private void LateUpdate()
         {
             MetarigRootWriteBackOwner.LateUpdateTick("early");
+            // Run the arms-metarig write-back owner early too so vanilla PlayerControllerB.LateUpdate
+            // (Head Bobbing OFF) reads the healed arms metarig Y rather than a poisoned crouch capture.
+            ArmsMetarigWriteBackOwner.LateUpdateTick("early");
         }
     }
 }

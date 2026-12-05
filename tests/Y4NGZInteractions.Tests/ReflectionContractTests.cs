@@ -86,10 +86,10 @@ public sealed class ReflectionContractTests
             },
             Enum.GetNames(typeof(InteractionAnimationStopReason)));
         Assert.Equal(
-            new[] { "DedicatedLocalViewmodel", "BodyWorld" },
+            new[] { "DedicatedLocalViewmodel", "BodyWorld", "PlayableOverlay" },
             Enum.GetNames(typeof(InteractionAnimationPresentationKind)));
         Assert.Equal(
-            new[] { "RejectIfBusy", "InterruptExisting" },
+            new[] { "RejectIfBusy", "InterruptExisting", "PreemptByPriority" },
             Enum.GetNames(typeof(InteractionAnimationConflictPolicy)));
         Assert.Equal(
             new[] { "LocalFirstPerson", "LocalThirdPerson", "Remote" },

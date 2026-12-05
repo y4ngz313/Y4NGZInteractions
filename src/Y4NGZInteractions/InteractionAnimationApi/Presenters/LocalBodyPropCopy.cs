@@ -103,7 +103,43 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             AudioSource[] audioSources = copy.GetComponentsInChildren<AudioSource>(true);
             for (int i = 0; i < audioSources.Length; i++)
                 audioSources[i].enabled = false;
+
+            ParticleSystem[] particles = copy.GetComponentsInChildren<ParticleSystem>(true);
+            for (int i = 0; i < particles.Length; i++)
+            {
+                try
+                {
+                    particles[i].Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                    ParticleSystem.EmissionModule emission = particles[i].emission;
+                    emission.enabled = false;
+                }
+                catch { }
+            }
+
+            // Disable non-visual MonoBehaviours (and strip NetworkObjects) so visual body copies
+            // never double-execute consumer gameplay logic or break Netcode spawn tables.
+            MonoBehaviour[] behaviours = copy.GetComponentsInChildren<MonoBehaviour>(true);
+            for (int i = 0; i < behaviours.Length; i++)
+            {
+                MonoBehaviour behaviour = behaviours[i];
+                if (behaviour == null)
+                    continue;
+                string typeFullName = behaviour.GetType().FullName ?? string.Empty;
+                if (typeFullName == "Unity.Netcode.NetworkObject")
+                {
+                    try { UnityEngine.Object.DestroyImmediate(behaviour); } catch { }
+                    continue;
+                }
+                if (typeFullName.StartsWith("UnityEngine.UI.", StringComparison.Ordinal) ||
+                    typeFullName.StartsWith("TMPro.", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                try { behaviour.enabled = false; } catch { }
+            }
         }
+
+        internal GameObject CopyObject => bodyCopy;
 
         /// <summary>
         /// Takes ownership of <paramref name="copy"/> and starts the per-camera visibility hook.

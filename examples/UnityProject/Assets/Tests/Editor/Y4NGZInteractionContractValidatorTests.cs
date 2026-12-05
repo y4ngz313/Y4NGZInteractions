@@ -66,7 +66,7 @@ namespace Y4NGZInteractions.Examples.EditorTests
             var root = new GameObject("ContractTestBody");
             var issues = Y4NGZInteractionContractValidator.ValidateTransformPaths(
                 root.transform,
-                new[] { "spine.004/shoulder.R/arm.R" },
+                new[] { "spine/spine.001/spine.002/spine.003/shoulder.R/arm.R_upper" },
                 "body");
 
             Assert.That(issues.Single(), Does.StartWith("body.path_missing:"));
