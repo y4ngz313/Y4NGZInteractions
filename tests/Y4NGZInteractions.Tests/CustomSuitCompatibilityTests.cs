@@ -263,4 +263,72 @@ public sealed class CustomSuitCompatibilityTests
         Assert.False(ExternalPlayerModelBridge.TrySyncExternalAvatar(null));
         Assert.Equal(4, ExternalPlayerModelBridge.ResolveFirstPersonPropLayer(null, 4));
     }
+
+    [Fact]
+    public void ComputeFirstPersonArmTargets_LockHandToVanilla_PreservesSideEnteringForearmOutsideCrosshair()
+    {
+        // Side-entering left arm (e.g. Extinguisher / Flamethrower FP hold): elbow is far outboard
+        // (x = -0.36) and slightly below eye level (y = -0.12), completely clear of the crosshair.
+        var vanillaHandCam = V(-0.08f, -0.10f, 0.52f);
+        var sideElbowCam = V(-0.36f, -0.12f, 0.36f);
+
+        var targets = CustomSuitKinematicsMath.ComputeFirstPersonArmTargets(
+            vanillaHandCam,
+            sideElbowCam,
+            isLeftArm: true,
+            customForearmLength: 0.32f,
+            customUpperArmLength: 0.34f,
+            lockHandToVanilla: true);
+
+        Vector3 expectedDir = CustomSuitKinematicsMath.Normalize(
+            CustomSuitKinematicsMath.Sub(sideElbowCam, vanillaHandCam));
+        Vector3 actualDir = CustomSuitKinematicsMath.Normalize(
+            CustomSuitKinematicsMath.Sub(targets.ElbowCamPos, targets.HandCamPos));
+
+        // Forearm must stay horizontal/side-entering rather than plunging below ElbowCeilingY (-0.24).
+        Assert.True(targets.ElbowCamPos.y > -0.16f);
+        Assert.InRange(CustomSuitKinematicsMath.Dot(expectedDir, actualDir), 0.999f, 1.0001f);
+    }
+
+    [Fact]
+    public void AimBoneSwingFromBase_PreservesAuthoredForearmTwistDespiteParentRoll()
+    {
+        // Forearm bone along +Y with an authored roll around its own axis; when the desired
+        // direction already matches the authored forearm direction, AimBoneSwingFromBase returns
+        // the exact authored twist without inheriting any parent-bone axial roll.
+        var localAxis = V(0f, 1f, 0f);
+        Quaternion authoredBaseRot = CustomSuitKinematicsMath.NormalizeQuaternion(
+            Q(0.25f, 0.45f, -0.35f, 0.78f));
+        Vector3 authoredDir = CustomSuitKinematicsMath.RotateVector(authoredBaseRot, localAxis);
+
+        Quaternion result = CustomSuitKinematicsMath.AimBoneSwingFromBase(
+            authoredBaseRot,
+            localAxis,
+            authoredDir);
+
+        float dot = authoredBaseRot.x * result.x + authoredBaseRot.y * result.y +
+                    authoredBaseRot.z * result.z + authoredBaseRot.w * result.w;
+        Assert.InRange(System.Math.Abs(dot), 0.9999f, 1.0001f);
+    }
+
+    [Fact]
+    public void ComputeDistalCurlLocalRotation_ScalesIntermediateFlexionAndClampsExtremeAngles()
+    {
+        var rest = Q(0f, 0f, 0f, 1f);
+        // 60 deg curl around local Z -> 0.65x = 39 deg.
+        float rad60 = 60f * (float)System.Math.PI / 180f;
+        var inter60 = Q(0f, 0f, (float)System.Math.Sin(rad60 * 0.5f), (float)System.Math.Cos(rad60 * 0.5f));
+
+        Quaternion curled = CustomSuitKinematicsMath.ComputeDistalCurlLocalRotation(inter60, rest);
+        float curledAngleRad = 2f * (float)System.Math.Atan2(
+            System.Math.Sqrt(curled.x * curled.x + curled.y * curled.y + curled.z * curled.z),
+            curled.w);
+        Assert.InRange(curledAngleRad, rad60 * 0.64f, rad60 * 0.66f);
+
+        // Extreme (>126 deg) bind-mismatch angles safely preserve rest rotation.
+        float rad150 = 150f * (float)System.Math.PI / 180f;
+        var extreme = Q(0f, 0f, (float)System.Math.Sin(rad150 * 0.5f), (float)System.Math.Cos(rad150 * 0.5f));
+        Quaternion safe = CustomSuitKinematicsMath.ComputeDistalCurlLocalRotation(extreme, rest);
+        Assert.InRange(System.Math.Abs(safe.w), 0.9999f, 1.0001f);
+    }
 }

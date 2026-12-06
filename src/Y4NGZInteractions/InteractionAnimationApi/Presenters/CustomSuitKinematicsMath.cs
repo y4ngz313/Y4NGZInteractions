@@ -17,9 +17,13 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         internal const float NearSightlineMaxZ = 0.65f;
         internal const float HandSightlineCeilingY = -0.235f;
         internal const float ElbowCeilingY = -0.24f;
+        internal const float OutboardElbowCeilingY = -0.02f;
         internal const float ElbowMinLateralX = 0.16f;
+        internal const float OutboardElbowLateralX = 0.24f;
         internal const float RetractedUpperArmMaxZ = -0.12f;
         internal const float RetractedUpperArmMaxY = -0.24f;
+        internal const float DistalFingerCurlRatio = 0.65f;
+        internal const float DistalFingerMaxCurlRadians = 0.96f; // ~55 deg safety cap
 
         internal const float TwoHandedFullEngageMeters = 0.54f;
         internal const float TwoHandedDisengageMeters = 0.80f;
@@ -78,9 +82,20 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             if (elbow.z > NearSightlineMinZ && elbow.z < NearSightlineMaxZ)
             {
                 bool clamped = false;
-                if (elbow.y > ElbowCeilingY)
+                float absElbowX = Math.Abs(elbow.x);
+                float effectiveElbowCeilingY = ElbowCeilingY;
+                if (lockHandToVanilla && absElbowX > ElbowMinLateralX)
                 {
-                    elbow.y = ElbowCeilingY;
+                    float t = Clamp(
+                        (absElbowX - ElbowMinLateralX) / (OutboardElbowLateralX - ElbowMinLateralX),
+                        0f,
+                        1f);
+                    effectiveElbowCeilingY = ElbowCeilingY + (OutboardElbowCeilingY - ElbowCeilingY) * t;
+                }
+
+                if (elbow.y > effectiveElbowCeilingY)
+                {
+                    elbow.y = effectiveElbowCeilingY;
                     clamped = true;
                 }
 
@@ -96,8 +111,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     if (LengthSqr(adjustedDir) > DirectionEpsilonSqr)
                     {
                         elbow = Add(adjustedHand, Scale(Normalize(adjustedDir), forearmLen));
-                        if (elbow.z > NearSightlineMinZ && elbow.z < NearSightlineMaxZ && elbow.y > ElbowCeilingY)
-                            elbow.y = ElbowCeilingY;
+                        if (elbow.z > NearSightlineMinZ && elbow.z < NearSightlineMaxZ && elbow.y > effectiveElbowCeilingY)
+                            elbow.y = effectiveElbowCeilingY;
                     }
                 }
             }
@@ -164,6 +179,52 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
 
             return NormalizeQuaternion(MultiplyQuat(swing, currentWorldRotation));
+        }
+
+        /// <summary>
+        /// Aims a bone from an explicit twist-preserving <paramref name="baseWorldRotation"/>
+        /// (such as the vanilla forearm rotation multiplied by the avatar's bind offset) so a
+        /// parent bone's swing never injects spurious axial twist into the child wrist.
+        /// </summary>
+        internal static Quaternion AimBoneSwingFromBase(
+            Quaternion baseWorldRotation,
+            Vector3 localChildAxis,
+            Vector3 desiredDirWorld)
+        {
+            if (LengthSqr(localChildAxis) <= DirectionEpsilonSqr ||
+                LengthSqr(desiredDirWorld) <= DirectionEpsilonSqr)
+            {
+                return baseWorldRotation;
+            }
+
+            Vector3 baseChildDirWorld = RotateVector(baseWorldRotation, localChildAxis);
+            return AimBoneSwing(baseWorldRotation, baseChildDirWorld, desiredDirWorld);
+        }
+
+        /// <summary>
+        /// Propagates a fraction of an intermediate phalanx's local curl onto a child distal
+        /// phalanx (for 30-finger Humanoid avatars whose distal tips are unmapped on LC's 20-finger
+        /// metarig), preserving <paramref name="distalRestLocal"/> and clamping angle safely.
+        /// </summary>
+        internal static Quaternion ComputeDistalCurlLocalRotation(
+            Quaternion intermediateLocalRotation,
+            Quaternion distalRestLocal,
+            float ratio = DistalFingerCurlRatio)
+        {
+            Quaternion inter = NormalizeQuaternion(intermediateLocalRotation);
+            if (inter.w < 0f)
+                inter = Quat(-inter.x, -inter.y, -inter.z, -inter.w);
+
+            float sinHalf = (float)Math.Sqrt(inter.x * inter.x + inter.y * inter.y + inter.z * inter.z);
+            float fullAngle = 2f * (float)Math.Atan2(sinHalf, inter.w);
+            if (sinHalf <= 1e-6f || fullAngle <= 1e-4f || fullAngle > 2.2f)
+                return NormalizeQuaternion(distalRestLocal);
+
+            float scaledAngle = Clamp(fullAngle * Clamp(ratio, 0f, 1f), 0f, DistalFingerMaxCurlRadians);
+            float half = scaledAngle * 0.5f;
+            float s = (float)Math.Sin(half) / sinHalf;
+            Quaternion delta = Quat(inter.x * s, inter.y * s, inter.z * s, (float)Math.Cos(half));
+            return NormalizeQuaternion(MultiplyQuat(distalRestLocal, delta));
         }
 
         internal static void ComputeProportionalPropPose(
