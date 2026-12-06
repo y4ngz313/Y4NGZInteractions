@@ -1,6 +1,12 @@
 # Changelog
 
-Last updated: 2026-12-01
+Last updated: 2026-12-05
+
+## 1.1.1
+
+- Added universal 3D custom-suit compatibility (`ModelReplacementAPI`, `LethalVRM`, and humanoid body replacements) across `PlayableOverlay`, `LiveBodyAnimator`, and `DedicatedLocalViewmodel` presenters.
+- Synced custom first-person viewmodels on the same frame as live-body weapon overlays, keeping shoulders behind the camera while preserving side-entry forearm roll and distal finger curl.
+- Propagated all 20 third-person finger phalanx poses onto custom humanoid body and shadow rigs, and anchored held props and off-hand IK onto active replacement hands.
 
 ## 1.1.0
 
