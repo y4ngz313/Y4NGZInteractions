@@ -727,7 +727,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             propInstance.transform.localPosition = payload.PropLocalPosition;
             propInstance.transform.localRotation = Quaternion.Euler(payload.PropLocalEuler);
             propInstance.transform.localScale = payload.PropLocalScale;
-            SetLayerRecursive(propInstance, attachBone.gameObject.layer);
+            int propLayer = isLocal && !ReferenceEquals(attachBone, bodyAnimator.transform)
+                ? ExternalPlayerModelBridge.ResolveFirstPersonPropLayer(player, attachBone.gameObject.layer)
+                : attachBone.gameObject.layer;
+            SetLayerRecursive(propInstance, propLayer);
             propArmsAttachBone = isLocal && !ReferenceEquals(attachBone, bodyAnimator.transform) ? attachBone : null;
             propBodyAttachBone = !isLocal ? attachBone : null;
 

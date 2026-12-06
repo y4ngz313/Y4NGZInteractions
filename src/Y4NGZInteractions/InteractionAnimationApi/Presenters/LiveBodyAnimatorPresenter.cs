@@ -619,6 +619,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             requestedStopReason = null;
             active = true;
             UpdateCustomSuitSessionRegistration();
+            if (IsLocalPlayer(context.Request.Player))
+                ExternalPlayerModelBridge.SyncCustomViewModelFromVanillaArms(context.Request.Player);
             StartTransformChainDiagnostics();
             StartExternalCameraPresentationDiagnostics();
             StartLocalVisorHardGlue();
@@ -683,6 +685,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             ApplyLayerWeights(deltaTime);
             EnsureDynamicCustomSuitBodyPropCopy();
             UpdateCustomSuitSessionRegistration();
+            if (context?.Request?.Player != null && IsLocalPlayer(context.Request.Player))
+                ExternalPlayerModelBridge.EnforceCustomViewModelHidesVanillaArms(context.Request.Player);
             // Vanilla writes "Walking"/"crouching"/"Jumping" only on state transitions, and it
             // enters crouch via the "startCrouching" trigger — which the snapshot machinery
             // never captures. Re-assert them every tick from live player state so a crouch or
@@ -4845,7 +4849,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             propInstance.transform.localPosition = prop.localPosition.ToUnityVector3();
             propInstance.transform.localEulerAngles = prop.localEulerAngles.ToUnityVector3();
             propInstance.transform.localScale = Vector3.one * (prop.localScale > 0f ? prop.localScale : 1f);
-            SetLayerRecursive(propInstance, attachBone.gameObject.layer);
+            int propLayer = armsMetarig != null
+                ? ExternalPlayerModelBridge.ResolveFirstPersonPropLayer(
+                    context?.Request?.Player,
+                    attachBone.gameObject.layer)
+                : attachBone.gameObject.layer;
+            SetLayerRecursive(propInstance, propLayer);
             propReleased = false;
 
             if (TelemetryLoggingEnabled) context?.Logger?.LogInfo(
