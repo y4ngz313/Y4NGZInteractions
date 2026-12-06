@@ -120,6 +120,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private static readonly List<PlayerControllerB> DeadTrackerKeys =
             new List<PlayerControllerB>();
 
+        private const int MrapiArmsLayer = 4;
+        private const int MrapiInvisibleLayer = 31;
+
         // Cached reflection handles for ModelReplacementAPI & BetterLethalVRM.
         private static bool reflectionResolved;
         private static Type mrBodyReplacementBaseType;
@@ -135,6 +138,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         private static FieldInfo mrCosmeticManagerField;
         private static MethodInfo mrAvatarUpdateMethod;
         private static MethodInfo mrViewModelUpdateMethod;
+        private static MethodInfo mrViewModelUpdateDirectMethod;
         private static MethodInfo mrCosmeticUpdateMethod;
         private static MethodInfo mrGetViewStateMethod;
         private static FieldInfo mrRotationOffsetQuatField;
@@ -197,20 +201,140 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
         internal static bool HasActiveCustomModel(PlayerControllerB player)
         {
-            if (!CustomSuitSettings.EnableCompatibility || player == null)
+            if (!CustomSuitSettings.EnableCompatibility || ReferenceEquals(player, null))
                 return false;
 
-            PlayerCustomModelTracker tracker = GetOrUpdateTracker(player);
-            return tracker != null && tracker.HasActiveBodyModel;
+            try
+            {
+                if (player == null)
+                    return false;
+                PlayerCustomModelTracker tracker = GetOrUpdateTracker(player);
+                return tracker != null && tracker.HasActiveBodyModel;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         internal static bool HasActiveCustomViewModel(PlayerControllerB player)
         {
-            if (!CustomSuitSettings.EnableCompatibility || player == null)
+            if (!CustomSuitSettings.EnableCompatibility || ReferenceEquals(player, null))
                 return false;
 
-            PlayerCustomModelTracker tracker = GetOrUpdateTracker(player);
-            return tracker != null && tracker.HasActiveViewModel;
+            try
+            {
+                if (player == null)
+                    return false;
+                PlayerCustomModelTracker tracker = GetOrUpdateTracker(player);
+                return tracker != null && tracker.HasActiveViewModel;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static void EnforceCustomViewModelHidesVanillaArms(PlayerControllerB player)
+        {
+            if (!CustomSuitSettings.EnableCompatibility || ReferenceEquals(player, null))
+                return;
+
+            try
+            {
+                if (player == null)
+                    return;
+                PlayerCustomModelTracker tracker = GetOrUpdateTracker(player);
+                tracker?.EnforceVanillaArmsHiddenForCustomViewModel();
+            }
+            catch
+            {
+            }
+        }
+
+        internal static int ResolveFirstPersonPropLayer(PlayerControllerB player, int fallbackLayer)
+        {
+            if (!CustomSuitSettings.EnableCompatibility || ReferenceEquals(player, null))
+                return fallbackLayer;
+
+            try
+            {
+                if (player == null)
+                    return fallbackLayer;
+                PlayerCustomModelTracker tracker = GetOrUpdateTracker(player);
+                if (tracker == null || !tracker.HasActiveViewModel)
+                    return fallbackLayer;
+
+                tracker.EnforceVanillaArmsHiddenForCustomViewModel();
+                if (fallbackLayer != MrapiInvisibleLayer)
+                    return fallbackLayer;
+
+                return tracker.ResolveViewModelVisibleLayer(MrapiArmsLayer);
+            }
+            catch
+            {
+                return fallbackLayer;
+            }
+        }
+
+        /// <summary>
+        /// Immediately synchronizes an active custom first-person viewmodel (<c>replacementViewModel</c>)
+        /// from <paramref name="player"/>'s live <c>thisPlayerModelArms</c> / <c>playerModelArmsMetarig</c>
+        /// (invoking <c>ViewModelUpdater.UpdateViewModel</c> and re-copying all 20 finger bones) so
+        /// live-body weapon poses and post-animator finger grips land on the very same frame.
+        /// </summary>
+        internal static bool SyncCustomViewModelFromVanillaArms(PlayerControllerB player)
+        {
+            if (!CustomSuitSettings.EnableCompatibility || ReferenceEquals(player, null))
+                return false;
+
+            try
+            {
+                if (player == null || player.isPlayerDead)
+                    return false;
+
+                PlayerCustomModelTracker tracker = GetOrUpdateTracker(player);
+                if (tracker == null || !tracker.HasActiveViewModel)
+                    return false;
+
+                ActiveCustomSuitSessionState activeState = FindActiveSessionForPlayer(player);
+                tracker.SyncViewModelFromVanillaArmsNow(activeState);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Synchronizes the external custom avatar (and all 20 mapped finger bones) from
+        /// <paramref name="player"/>'s current <c>ScavengerModel/metarig</c> body pose.
+        /// </summary>
+        internal static bool TrySyncExternalAvatar(PlayerControllerB player)
+        {
+            if (!CustomSuitSettings.EnableCompatibility || ReferenceEquals(player, null))
+                return false;
+
+            try
+            {
+                if (player == null || player.isPlayerDead)
+                    return false;
+
+                PlayerCustomModelTracker tracker = GetOrUpdateTracker(player);
+                if (tracker == null || (!tracker.HasActiveBodyModel && !tracker.HasActiveViewModel))
+                    return false;
+
+                tracker.SyncFromVanillaSkeleton();
+                ActiveCustomSuitSessionState activeState = FindActiveSessionForPlayer(player);
+                if (activeState != null)
+                    tracker.ApplySessionAdaptations(activeState);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         internal static bool TryResolveViewer(
@@ -349,14 +473,20 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             }
         }
 
+        private static ActiveCustomSuitSessionState FindActiveSessionForPlayer(PlayerControllerB player)
+        {
+            for (int i = ActiveStates.Count - 1; i >= 0; i--)
+            {
+                ActiveCustomSuitSessionState candidate = ActiveStates[i];
+                if (ReferenceEquals(candidate?.Player, player))
+                    return candidate;
+            }
+            return null;
+        }
+
         private static bool HasActiveSessionForPlayer(PlayerControllerB player)
         {
-            for (int i = 0; i < ActiveStates.Count; i++)
-            {
-                if (ReferenceEquals(ActiveStates[i]?.Player, player))
-                    return true;
-            }
-            return false;
+            return FindActiveSessionForPlayer(player) != null;
         }
 
         private static void PruneDeadTrackers()
@@ -432,6 +562,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
                             Type vmUpdaterType = asm.GetType("ModelReplacement.Scripts.Player.ViewModelUpdater", false);
                             mrViewModelUpdateMethod = vmUpdaterType?.GetMethod("Update", AllInstanceFlags, null, Type.EmptyTypes, null);
+                            mrViewModelUpdateDirectMethod = vmUpdaterType?.GetMethod("UpdateViewModel", AllInstanceFlags, null, Type.EmptyTypes, null);
 
                             Type cosmeticMgrType = asm.GetType("ModelReplacement.Monobehaviors.MoreCompanyCosmeticManager", false);
                             mrCosmeticUpdateMethod = cosmeticMgrType?.GetMethod("UpdateModelReplacement", AllInstanceFlags, null, Type.EmptyTypes, null);
@@ -645,6 +776,97 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             internal bool HasActiveViewModel => viewModelRig != null && viewModelRig.Root != null;
 
+            internal void EnforceVanillaArmsHiddenForCustomViewModel()
+            {
+                if (!HasActiveViewModel || mrBodyComponent == null || !IsLocalPlayer(player))
+                    return;
+
+                try
+                {
+                    SkinnedMeshRenderer vanillaArms = player.thisPlayerModelArms;
+                    if (vanillaArms != null && vanillaArms.gameObject.layer != MrapiInvisibleLayer)
+                        vanillaArms.gameObject.layer = MrapiInvisibleLayer;
+                }
+                catch
+                {
+                }
+            }
+
+            internal int ResolveViewModelVisibleLayer(int defaultLayer)
+            {
+                Renderer[] renderers = viewModelRig?.Renderers;
+                if (renderers != null)
+                {
+                    for (int i = 0; i < renderers.Length; i++)
+                    {
+                        Renderer r = renderers[i];
+                        if (r != null && r.gameObject.layer != MrapiInvisibleLayer)
+                            return r.gameObject.layer;
+                    }
+                }
+                return defaultLayer;
+            }
+
+            internal void SyncViewModelFromVanillaArmsNow(ActiveCustomSuitSessionState state)
+            {
+                if (!HasActiveViewModel || !IsLocalPlayer(player))
+                    return;
+
+                EnforceVanillaArmsHiddenForCustomViewModel();
+
+                if (mrBodyComponent != null)
+                {
+                    try
+                    {
+                        object vmAvatar = mrViewModelAvatarProp?.GetValue(mrBodyComponent, null);
+                        if (vmAvatar != null)
+                        {
+                            MethodInfo updateMethod = mrViewModelUpdateDirectMethod ?? mrViewModelUpdateMethod;
+                            updateMethod?.Invoke(vmAvatar, null);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                Transform dedicatedRoot = state?.CustomArmsSourceRoot;
+                Dictionary<string, Transform> fpSourceMap = ResolveActiveArmsBoneMap(dedicatedRoot);
+                if (fpSourceMap.Count == 0)
+                    return;
+
+                if (dedicatedRoot != null)
+                {
+                    CopyArmRotationsToViewModel(viewModelRig, fpSourceMap);
+                }
+                else
+                {
+                    CopyHandFingerRotations(viewModelRig, fpSourceMap, isLeft: true);
+                    CopyHandFingerRotations(viewModelRig, fpSourceMap, isLeft: false);
+                }
+
+                float fpWeight = state != null ? Mathf.Clamp01(state.FirstPersonArmsWeight) : 0f;
+                if (CustomSuitSettings.StabilizeFirstPersonArms && fpWeight > 0.001f &&
+                    player.gameplayCamera != null)
+                {
+                    bool lockHandToVanilla = state?.PrimaryProp != null;
+                    StabilizeFirstPersonViewModelArm(
+                        viewModelRig,
+                        fpSourceMap,
+                        player.gameplayCamera.transform,
+                        isLeft: true,
+                        fpWeight,
+                        lockHandToVanilla);
+                    StabilizeFirstPersonViewModelArm(
+                        viewModelRig,
+                        fpSourceMap,
+                        player.gameplayCamera.transform,
+                        isLeft: false,
+                        fpWeight,
+                        lockHandToVanilla);
+                }
+            }
+
             internal void Refresh()
             {
                 int frame = Time.frameCount;
@@ -756,7 +978,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
                         object vmAvatar = mrViewModelAvatarProp?.GetValue(mrBodyComponent, null);
                         if (vmAvatar != null)
-                            mrViewModelUpdateMethod?.Invoke(vmAvatar, null);
+                        {
+                            MethodInfo vmUpdate = mrViewModelUpdateDirectMethod ?? mrViewModelUpdateMethod;
+                            vmUpdate?.Invoke(vmAvatar, null);
+                        }
+                        EnforceVanillaArmsHiddenForCustomViewModel();
 
                         object cosmeticMgr = mrCosmeticManagerField?.GetValue(mrBodyComponent);
                         if (cosmeticMgr != null)
@@ -764,6 +990,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     }
                     catch
                     {
+                    }
+
+                    SyncBodyFingersFromVanillaMetarig(bodyRig, 1f);
+                    SyncBodyFingersFromVanillaMetarig(shadowRig, 1f);
+                    if (HasActiveViewModel && vanillaArmsBones.Count > 0)
+                    {
+                        CopyHandFingerRotations(viewModelRig, vanillaArmsBones, isLeft: true);
+                        CopyHandFingerRotations(viewModelRig, vanillaArmsBones, isLeft: false);
                     }
                     return;
                 }
@@ -778,6 +1012,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     {
                     }
                 }
+
+                SyncBodyFingersFromVanillaMetarig(bodyRig, 1f);
+                SyncBodyFingersFromVanillaMetarig(shadowRig, 1f);
             }
 
             internal void ApplySessionAdaptations(ActiveCustomSuitSessionState state)
@@ -829,6 +1066,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     }
                 }
 
+                else if (HasActiveBodyModel && tpWeight > 0.001f)
+                {
+                    SyncBodyFingersFromVanillaMetarig(bodyRig, tpWeight);
+                    SyncBodyFingersFromVanillaMetarig(shadowRig, tpWeight);
+                }
+
                 // 2. Proportional 3rd-person prop anchoring + two-handed off-hand IK.
                 if (CustomSuitSettings.ProportionalThirdPersonProps && HasActiveBodyModel)
                 {
@@ -850,17 +1093,24 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 // 3. First-person custom viewmodel retargeting & camera sightline stabilization.
                 if (isLocal && HasActiveViewModel)
                 {
+                    EnforceVanillaArmsHiddenForCustomViewModel();
                     Dictionary<string, Transform> fpSourceMap = ResolveActiveArmsBoneMap(state.CustomArmsSourceRoot);
                     if (state.CustomArmsSourceRoot != null && fpSourceMap.Count > 0)
                     {
                         CopyArmRotationsToViewModel(viewModelRig, fpSourceMap);
                     }
+                    else if (fpSourceMap.Count > 0)
+                    {
+                        CopyHandFingerRotations(viewModelRig, fpSourceMap, isLeft: true);
+                        CopyHandFingerRotations(viewModelRig, fpSourceMap, isLeft: false);
+                    }
 
                     if (CustomSuitSettings.StabilizeFirstPersonArms && fpWeight > 0.001f &&
                         player.gameplayCamera != null && fpSourceMap.Count > 0)
                     {
-                        StabilizeFirstPersonViewModelArm(viewModelRig, fpSourceMap, player.gameplayCamera.transform, isLeft: true, fpWeight);
-                        StabilizeFirstPersonViewModelArm(viewModelRig, fpSourceMap, player.gameplayCamera.transform, isLeft: false, fpWeight);
+                        bool lockHandToVanilla = state.PrimaryProp != null;
+                        StabilizeFirstPersonViewModelArm(viewModelRig, fpSourceMap, player.gameplayCamera.transform, isLeft: true, fpWeight, lockHandToVanilla);
+                        StabilizeFirstPersonViewModelArm(viewModelRig, fpSourceMap, player.gameplayCamera.transform, isLeft: false, fpWeight, lockHandToVanilla);
                     }
                 }
             }
@@ -1079,7 +1329,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 Dictionary<string, Transform> sourceArmMap,
                 Transform cameraTransform,
                 bool isLeft,
-                float weight)
+                float weight,
+                bool lockHandToVanilla = false)
             {
                 string shoulderKey = isLeft ? "shoulder.L" : "shoulder.R";
                 string upperKey = isLeft ? "arm.L_upper" : "arm.R_upper";
@@ -1110,7 +1361,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         vanillaElbowCam,
                         isLeft,
                         forearmLen,
-                        upperLen);
+                        upperLen,
+                        lockHandToVanilla);
 
                 Vector3 targetShoulderWorld = cameraTransform.TransformPoint(targets.ShoulderCamPos);
                 Vector3 targetUpperWorld = cameraTransform.TransformPoint(targets.UpperArmCamPos);
@@ -1160,40 +1412,81 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             internal void SyncFingersOnly(ActiveCustomSuitSessionState state)
             {
-                if (!IsLocalPlayer(player))
-                    return;
-
+                bool isLocal = IsLocalPlayer(player);
                 float fpWeight = Mathf.Clamp01(state.FirstPersonArmsWeight);
-                if (fpWeight <= 0.001f)
-                    return;
+                float tpWeight = Mathf.Clamp01(state.FullBodyWeight);
 
-                Dictionary<string, Transform> fpSourceMap = ResolveActiveArmsBoneMap(state.CustomArmsSourceRoot);
-                if (fpSourceMap.Count == 0)
-                    return;
-
-                if (HasActiveViewModel)
+                if (isLocal && fpWeight > 0.001f)
                 {
-                    CopyHandFingerRotations(viewModelRig, fpSourceMap, isLeft: true);
-                    CopyHandFingerRotations(viewModelRig, fpSourceMap, isLeft: false);
+                    EnforceVanillaArmsHiddenForCustomViewModel();
+                    Dictionary<string, Transform> fpSourceMap = ResolveActiveArmsBoneMap(state.CustomArmsSourceRoot);
+                    if (fpSourceMap.Count > 0)
+                    {
+                        if (HasActiveViewModel)
+                        {
+                            CopyHandFingerRotations(viewModelRig, fpSourceMap, isLeft: true);
+                            CopyHandFingerRotations(viewModelRig, fpSourceMap, isLeft: false);
+                        }
+
+                        if (HasActiveBodyModel && tpWeight <= 0.001f)
+                        {
+                            Quaternion handAimFrame = ComputeFpToTpFrameRotation(player, extraPitchDownDeg: 4f);
+                            TransferFingersWithAimFrame(bodyRig, fpSourceMap, handAimFrame, fpWeight);
+                            if (shadowRig != null && shadowRig.Root != null)
+                                TransferFingersWithAimFrame(shadowRig, fpSourceMap, handAimFrame, fpWeight);
+                        }
+                    }
                 }
 
-                float tpWeight = Mathf.Clamp01(state.FullBodyWeight);
-                if (HasActiveBodyModel && tpWeight <= 0.001f)
+                if (HasActiveBodyModel && tpWeight > 0.001f)
                 {
-                    Quaternion handAimFrame = ComputeFpToTpFrameRotation(player, extraPitchDownDeg: 4f);
-                    for (int i = 0; i < FingerBoneNames.Length; i++)
-                    {
-                        string lcName = FingerBoneNames[i];
-                        if (!fpSourceMap.TryGetValue(lcName, out Transform fpFinger) || fpFinger == null)
-                            continue;
-                        if (!bodyRig.BonesByLcName.TryGetValue(lcName, out var customEntry) || customEntry.bone == null)
-                            continue;
+                    SyncBodyFingersFromVanillaMetarig(bodyRig, tpWeight);
+                    SyncBodyFingersFromVanillaMetarig(shadowRig, tpWeight);
+                }
+            }
 
-                        Quaternion targetRot = (handAimFrame * fpFinger.rotation) * customEntry.rotOffset;
-                        customEntry.bone.rotation = fpWeight >= 0.999f
-                            ? targetRot
-                            : Quaternion.Slerp(customEntry.bone.rotation, targetRot, fpWeight);
-                    }
+            private void SyncBodyFingersFromVanillaMetarig(CustomAvatarRigCache rig, float weight = 1f)
+            {
+                if (rig == null || rig.Root == null || vanillaBodyBones.Count == 0)
+                    return;
+
+                float w = Mathf.Clamp01(weight);
+                if (w <= 0.001f)
+                    return;
+
+                for (int i = 0; i < FingerBoneNames.Length; i++)
+                {
+                    string lcName = FingerBoneNames[i];
+                    if (!vanillaBodyBones.TryGetValue(lcName, out Transform bodyFinger) || bodyFinger == null)
+                        continue;
+                    if (!rig.BonesByLcName.TryGetValue(lcName, out var customEntry) || customEntry.bone == null)
+                        continue;
+
+                    Quaternion targetRot = bodyFinger.rotation * customEntry.rotOffset;
+                    customEntry.bone.rotation = w >= 0.999f
+                        ? targetRot
+                        : Quaternion.Slerp(customEntry.bone.rotation, targetRot, w);
+                }
+            }
+
+            private static void TransferFingersWithAimFrame(
+                CustomAvatarRigCache rig,
+                Dictionary<string, Transform> fpSourceMap,
+                Quaternion handAimFrame,
+                float weight)
+            {
+                for (int i = 0; i < FingerBoneNames.Length; i++)
+                {
+                    string lcName = FingerBoneNames[i];
+                    if (!fpSourceMap.TryGetValue(lcName, out Transform fpFinger) || fpFinger == null)
+                        continue;
+                    if (!rig.BonesByLcName.TryGetValue(lcName, out var customEntry) || customEntry.bone == null)
+                        continue;
+
+                    Quaternion targetRot = (handAimFrame * fpFinger.rotation) * customEntry.rotOffset;
+                    customEntry.bone.rotation = weight >= 0.999f
+                        ? targetRot
+                        : Quaternion.Slerp(customEntry.bone.rotation, targetRot, weight);
                 }
             }
 

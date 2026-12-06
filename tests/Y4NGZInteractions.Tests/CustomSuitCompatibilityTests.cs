@@ -199,4 +199,68 @@ public sealed class CustomSuitCompatibilityTests
         Assert.Equal(HumanBodyBones.RightHand, holderBone);
         Assert.True(holderRight);
     }
+
+    [Fact]
+    public void ComputeFirstPersonArmTargets_LockHandToVanilla_KeepsExactPropGripWhileRetractingShoulder()
+    {
+        var raisedPropHandCam = V(-0.03f, -0.15f, 0.48f);
+        var highElbowCam = V(-0.02f, -0.05f, 0.18f);
+
+        var targets = CustomSuitKinematicsMath.ComputeFirstPersonArmTargets(
+            raisedPropHandCam,
+            highElbowCam,
+            isLeftArm: true,
+            customForearmLength: 0.34f,
+            customUpperArmLength: 0.36f,
+            lockHandToVanilla: true);
+
+        Assert.Equal(raisedPropHandCam.x, targets.HandCamPos.x, 5);
+        Assert.Equal(raisedPropHandCam.y, targets.HandCamPos.y, 5);
+        Assert.Equal(raisedPropHandCam.z, targets.HandCamPos.z, 5);
+        Assert.True(targets.ElbowCamPos.y <= CustomSuitKinematicsMath.ElbowCeilingY + 1e-4f);
+        Assert.True(targets.UpperArmCamPos.z <= CustomSuitKinematicsMath.RetractedUpperArmMaxZ + 1e-4f);
+        Assert.True(targets.ShoulderCamPos.z < targets.UpperArmCamPos.z);
+    }
+
+    [Fact]
+    public void TryMapBoneNameToHumanBone_MapsAllTwentyMetarigFingerBonesAndBridgeHelpersGuardNull()
+    {
+        (string lc, HumanBodyBones expected)[] fingers =
+        {
+            ("finger1.L", HumanBodyBones.LeftThumbProximal),
+            ("finger1.L.001", HumanBodyBones.LeftThumbDistal),
+            ("finger2.L", HumanBodyBones.LeftIndexProximal),
+            ("finger2.L.001", HumanBodyBones.LeftIndexIntermediate),
+            ("finger3.L", HumanBodyBones.LeftMiddleProximal),
+            ("finger3.L.001", HumanBodyBones.LeftMiddleIntermediate),
+            ("finger4.L", HumanBodyBones.LeftRingProximal),
+            ("finger4.L.001", HumanBodyBones.LeftRingIntermediate),
+            ("finger5.L", HumanBodyBones.LeftLittleProximal),
+            ("finger5.L.001", HumanBodyBones.LeftLittleIntermediate),
+            ("finger1.R", HumanBodyBones.RightThumbProximal),
+            ("finger1.R.001", HumanBodyBones.RightThumbDistal),
+            ("finger2.R", HumanBodyBones.RightIndexProximal),
+            ("finger2.R.001", HumanBodyBones.RightIndexIntermediate),
+            ("finger3.R", HumanBodyBones.RightMiddleProximal),
+            ("finger3.R.001", HumanBodyBones.RightMiddleIntermediate),
+            ("finger4.R", HumanBodyBones.RightRingProximal),
+            ("finger4.R.001", HumanBodyBones.RightRingIntermediate),
+            ("finger5.R", HumanBodyBones.RightLittleProximal),
+            ("finger5.R.001", HumanBodyBones.RightLittleIntermediate),
+        };
+
+        foreach (var (lc, expected) in fingers)
+        {
+            Assert.True(ExternalPlayerModelBridge.TryMapBoneNameToHumanBone(
+                "spine/spine.001/spine.002/spine.003/shoulder.L/arm.L_upper/arm.L_lower/hand.L/" + lc,
+                out HumanBodyBones actual,
+                out _,
+                out _));
+            Assert.Equal(expected, actual);
+        }
+
+        Assert.False(ExternalPlayerModelBridge.SyncCustomViewModelFromVanillaArms(null));
+        Assert.False(ExternalPlayerModelBridge.TrySyncExternalAvatar(null));
+        Assert.Equal(4, ExternalPlayerModelBridge.ResolveFirstPersonPropLayer(null, 4));
+    }
 }

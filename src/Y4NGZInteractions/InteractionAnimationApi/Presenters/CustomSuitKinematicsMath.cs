@@ -51,14 +51,16 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             Vector3 vanillaElbowCamPos,
             bool isLeftArm,
             float customForearmLength,
-            float customUpperArmLength)
+            float customUpperArmLength,
+            bool lockHandToVanilla = false)
         {
             float side = isLeftArm ? -1f : 1f;
             float forearmLen = customForearmLength > 0.05f ? customForearmLength : 0.05f;
             float upperLen = customUpperArmLength > 0.05f ? customUpperArmLength : 0.05f;
 
             Vector3 adjustedHand = vanillaHandCamPos;
-            if (adjustedHand.z > 0.05f && adjustedHand.z < NearSightlineMaxZ &&
+            if (!lockHandToVanilla &&
+                adjustedHand.z > 0.05f && adjustedHand.z < NearSightlineMaxZ &&
                 Math.Abs(adjustedHand.x) < 0.14f && adjustedHand.y > HandSightlineCeilingY)
             {
                 adjustedHand.y = HandSightlineCeilingY;
