@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using UnityEngine;
 
 namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
@@ -37,31 +38,51 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
         private static void Apply()
         {
-            if (instance != null && instance.enabled != running)
-                instance.enabled = running;
-
-            if (running && !beforeRenderHooked)
+            if (!(instance is null))
             {
-                try
-                {
-                    Application.onBeforeRender += OnBeforeRenderSyncFingers;
-                    beforeRenderHooked = true;
-                }
-                catch
-                {
-                }
+                SyncInstanceEnabled();
+                if (running && !beforeRenderHooked)
+                    TryHookBeforeRender();
+                else if (!running && beforeRenderHooked)
+                    TryUnhookBeforeRender();
             }
-            else if (!running && beforeRenderHooked)
+            else
             {
-                try
-                {
-                    Application.onBeforeRender -= OnBeforeRenderSyncFingers;
-                }
-                catch
-                {
-                }
                 beforeRenderHooked = false;
             }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SyncInstanceEnabled()
+        {
+            if (instance != null && instance.enabled != running)
+                instance.enabled = running;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryHookBeforeRender()
+        {
+            try
+            {
+                Application.onBeforeRender += OnBeforeRenderSyncFingers;
+                beforeRenderHooked = true;
+            }
+            catch
+            {
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryUnhookBeforeRender()
+        {
+            try
+            {
+                Application.onBeforeRender -= OnBeforeRenderSyncFingers;
+            }
+            catch
+            {
+            }
+            beforeRenderHooked = false;
         }
 
         private static void OnBeforeRenderSyncFingers()

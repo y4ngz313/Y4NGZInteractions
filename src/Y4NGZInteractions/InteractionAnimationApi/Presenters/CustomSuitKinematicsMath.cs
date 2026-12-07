@@ -50,6 +50,139 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             internal Vector3 HandCamPos { get; }
         }
 
+        internal readonly struct StabilizedFirstPersonArmPose
+        {
+            internal StabilizedFirstPersonArmPose(
+                Vector3 shoulderWorldPos,
+                Quaternion shoulderWorldRot,
+                Vector3 upperWorldPos,
+                Quaternion upperWorldRot,
+                Quaternion lowerWorldRot,
+                Quaternion handWorldRot)
+            {
+                ShoulderWorldPos = shoulderWorldPos;
+                ShoulderWorldRot = shoulderWorldRot;
+                UpperWorldPos = upperWorldPos;
+                UpperWorldRot = upperWorldRot;
+                LowerWorldRot = lowerWorldRot;
+                HandWorldRot = handWorldRot;
+            }
+
+            internal Vector3 ShoulderWorldPos { get; }
+            internal Quaternion ShoulderWorldRot { get; }
+            internal Vector3 UpperWorldPos { get; }
+            internal Quaternion UpperWorldRot { get; }
+            internal Quaternion LowerWorldRot { get; }
+            internal Quaternion HandWorldRot { get; }
+        }
+
+        internal static bool ShouldStabilizeFirstPersonArms(bool settingEnabled, float fpWeight)
+        {
+            return settingEnabled && !float.IsNaN(fpWeight) && fpWeight > 0.001f;
+        }
+
+        /// <summary>
+        /// Solves a stabilized first-person viewmodel arm pose across any blend weight in [0, 1]
+        /// while strictly preserving the child forearm and hand bind local positions (exact world
+        /// segment lengths <c>|origLowerPos - origUpperPos|</c> and <c>|origHandPos - origLowerPos|</c>).
+        /// Driving the elbow and wrist solely through <see cref="StabilizedFirstPersonArmPose.UpperWorldPos"/>
+        /// and parent bone rotations prevents off-axis lateral <c>localPosition</c> corruption during
+        /// partial-weight fade-ins and exit blends.
+        /// </summary>
+        internal static StabilizedFirstPersonArmPose SolveStabilizedFirstPersonArmPose(
+            bool hasShoulder,
+            Vector3 origShoulderPos,
+            Quaternion origShoulderRot,
+            Vector3 origUpperPos,
+            Quaternion origUpperRot,
+            Vector3 origLowerPos,
+            Quaternion origLowerRot,
+            Vector3 origHandPos,
+            Quaternion origHandRot,
+            Quaternion desiredUpperBaseRot,
+            Quaternion desiredLowerBaseRot,
+            Quaternion desiredHandRot,
+            Vector3 targetShoulderWorld,
+            Vector3 targetUpperWorld,
+            Vector3 targetElbowWorld,
+            Vector3 targetHandWorld,
+            float weight)
+        {
+            float w = float.IsNaN(weight) ? 0f : Clamp(weight, 0f, 1f);
+            if (w <= 0f)
+            {
+                return new StabilizedFirstPersonArmPose(
+                    origShoulderPos,
+                    NormalizeQuaternion(origShoulderRot),
+                    origUpperPos,
+                    NormalizeQuaternion(origUpperRot),
+                    NormalizeQuaternion(origLowerRot),
+                    NormalizeQuaternion(origHandRot));
+            }
+
+            Vector3 origUpperToLower = Sub(origLowerPos, origUpperPos);
+            Vector3 origLowerToHand = Sub(origHandPos, origLowerPos);
+            float actualUpperLen = Length(origUpperToLower);
+            float actualForearmLen = Length(origLowerToHand);
+
+            Quaternion invOrigUpper = InverseQuaternion(origUpperRot);
+            Quaternion invOrigLower = InverseQuaternion(origLowerRot);
+            Vector3 localUpperChildAxis = RotateVector(invOrigUpper, origUpperToLower);
+            Vector3 localLowerChildAxis = RotateVector(invOrigLower, origLowerToHand);
+
+            Vector3 blendedHand = LerpVec3(origHandPos, targetHandWorld, w);
+            Vector3 rawBlendedElbow = LerpVec3(origLowerPos, targetElbowWorld, w);
+            Vector3 handToElbowDir = Sub(rawBlendedElbow, blendedHand);
+            if (LengthSqr(handToElbowDir) <= DirectionEpsilonSqr)
+                handToElbowDir = Sub(origLowerPos, origHandPos);
+
+            Vector3 kinematicElbow = actualForearmLen > 1e-5f && LengthSqr(handToElbowDir) > DirectionEpsilonSqr
+                ? Add(blendedHand, Scale(Normalize(handToElbowDir), actualForearmLen))
+                : rawBlendedElbow;
+
+            Vector3 rawBlendedUpper = LerpVec3(origUpperPos, targetUpperWorld, w);
+            Vector3 elbowToUpperDir = Sub(rawBlendedUpper, kinematicElbow);
+            if (LengthSqr(elbowToUpperDir) <= DirectionEpsilonSqr)
+                elbowToUpperDir = Sub(origUpperPos, origLowerPos);
+
+            Vector3 kinematicUpper = actualUpperLen > 1e-5f && LengthSqr(elbowToUpperDir) > DirectionEpsilonSqr
+                ? Add(kinematicElbow, Scale(Normalize(elbowToUpperDir), actualUpperLen))
+                : rawBlendedUpper;
+
+            Vector3 solvedShoulderPos = origShoulderPos;
+            Quaternion solvedShoulderRot = NormalizeQuaternion(origShoulderRot);
+            if (hasShoulder)
+            {
+                solvedShoulderPos = LerpVec3(origShoulderPos, targetShoulderWorld, w);
+                solvedShoulderRot = AimBoneSwing(
+                    origShoulderRot,
+                    Sub(origUpperPos, origShoulderPos),
+                    Sub(kinematicUpper, solvedShoulderPos));
+            }
+
+            Quaternion blendedUpperBase = SlerpQuat(origUpperRot, desiredUpperBaseRot, w);
+            Vector3 desiredUpperDir = Sub(kinematicElbow, kinematicUpper);
+            Quaternion solvedUpperRot = LengthSqr(localUpperChildAxis) > DirectionEpsilonSqr
+                ? AimBoneSwingFromBase(blendedUpperBase, localUpperChildAxis, desiredUpperDir)
+                : AimBoneSwing(blendedUpperBase, origUpperToLower, desiredUpperDir);
+
+            Quaternion blendedLowerBase = SlerpQuat(origLowerRot, desiredLowerBaseRot, w);
+            Vector3 desiredLowerDir = Sub(blendedHand, kinematicElbow);
+            Quaternion solvedLowerRot = LengthSqr(localLowerChildAxis) > DirectionEpsilonSqr
+                ? AimBoneSwingFromBase(blendedLowerBase, localLowerChildAxis, desiredLowerDir)
+                : AimBoneSwing(blendedLowerBase, origLowerToHand, desiredLowerDir);
+
+            Quaternion solvedHandRot = SlerpQuat(origHandRot, desiredHandRot, w);
+
+            return new StabilizedFirstPersonArmPose(
+                solvedShoulderPos,
+                solvedShoulderRot,
+                kinematicUpper,
+                solvedUpperRot,
+                solvedLowerRot,
+                solvedHandRot);
+        }
+
         internal static FirstPersonArmTargets ComputeFirstPersonArmTargets(
             Vector3 vanillaHandCamPos,
             Vector3 vanillaElbowCamPos,
@@ -386,6 +519,58 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return Quat(0f, 0f, 0f, 1f);
             float inv = 1f / (float)Math.Sqrt(magSqr);
             return Quat(q.x * inv, q.y * inv, q.z * inv, q.w * inv);
+        }
+
+        internal static Quaternion InverseQuaternion(Quaternion q)
+        {
+            Quaternion n = NormalizeQuaternion(q);
+            return Quat(-n.x, -n.y, -n.z, n.w);
+        }
+
+        internal static Vector3 LerpVec3(Vector3 a, Vector3 b, float t)
+        {
+            float clamped = Clamp(t, 0f, 1f);
+            return Vec3(
+                a.x + (b.x - a.x) * clamped,
+                a.y + (b.y - a.y) * clamped,
+                a.z + (b.z - a.z) * clamped);
+        }
+
+        internal static Quaternion SlerpQuat(Quaternion a, Quaternion b, float t)
+        {
+            float clamped = Clamp(t, 0f, 1f);
+            Quaternion qa = NormalizeQuaternion(a);
+            Quaternion qb = NormalizeQuaternion(b);
+            float dot = qa.x * qb.x + qa.y * qb.y + qa.z * qb.z + qa.w * qb.w;
+            if (dot < 0f)
+            {
+                qb = Quat(-qb.x, -qb.y, -qb.z, -qb.w);
+                dot = -dot;
+            }
+
+            if (dot > 0.9995f)
+            {
+                return NormalizeQuaternion(Quat(
+                    qa.x + (qb.x - qa.x) * clamped,
+                    qa.y + (qb.y - qa.y) * clamped,
+                    qa.z + (qb.z - qa.z) * clamped,
+                    qa.w + (qb.w - qa.w) * clamped));
+            }
+
+            float theta0 = (float)Math.Acos(Clamp(dot, -1f, 1f));
+            float sinTheta0 = (float)Math.Sin(theta0);
+            if (sinTheta0 <= 1e-6f)
+                return qa;
+
+            float theta = theta0 * clamped;
+            float sinTheta = (float)Math.Sin(theta);
+            float s0 = (float)Math.Cos(theta) - dot * sinTheta / sinTheta0;
+            float s1 = sinTheta / sinTheta0;
+            return NormalizeQuaternion(Quat(
+                qa.x * s0 + qb.x * s1,
+                qa.y * s0 + qb.y * s1,
+                qa.z * s0 + qb.z * s1,
+                qa.w * s0 + qb.w * s1));
         }
     }
 }

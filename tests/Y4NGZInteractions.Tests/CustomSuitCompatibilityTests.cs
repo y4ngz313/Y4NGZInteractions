@@ -331,4 +331,240 @@ public sealed class CustomSuitCompatibilityTests
         Quaternion safe = CustomSuitKinematicsMath.ComputeDistalCurlLocalRotation(extreme, rest);
         Assert.InRange(System.Math.Abs(safe.w), 0.9999f, 1.0001f);
     }
+
+    [Theory]
+    [InlineData(true, 0f, 0.28f, 0f, 0f, 0.26f, 0f, 1.06f)]   // Left arm, Blender/Mixamo +Y bone axis
+    [InlineData(false, 0f, 0.28f, 0f, 0f, 0.26f, 0f, 1.06f)]  // Right arm, Blender/Mixamo +Y bone axis
+    [InlineData(true, 0.29f, 0f, 0f, 0.25f, 0f, 0f, 0.94f)]   // Left arm, Unreal/Maya +X bone axis
+    [InlineData(false, -0.29f, 0f, 0f, -0.25f, 0f, 0f, 0.94f)] // Right arm, mirrored -X bone axis
+    public void SolveStabilizedFirstPersonArmPose_FadeOutSequence_KeepsForeArmAndHandLocalPositionsExact(
+        bool isLeftArm,
+        float bindLowerX,
+        float bindLowerY,
+        float bindLowerZ,
+        float bindHandX,
+        float bindHandY,
+        float bindHandZ,
+        float viewModelScale)
+    {
+        float side = isLeftArm ? -1f : 1f;
+        Vector3 bindLowerLocal = V(bindLowerX, bindLowerY, bindLowerZ);
+        Vector3 bindHandLocal = V(bindHandX, bindHandY, bindHandZ);
+
+        // Construct an initial unstabilized sprint/idle viewmodel pose in front of camera at origin.
+        Vector3 origShoulderPos = V(side * 0.17f, -0.18f, -0.05f);
+        Quaternion origShoulderRot = CustomSuitKinematicsMath.NormalizeQuaternion(Q(0.05f, side * 0.08f, 0f, 0.995f));
+        Vector3 origUpperPos = V(side * 0.20f, -0.20f, 0.02f);
+        Quaternion origUpperRot = CustomSuitKinematicsMath.NormalizeQuaternion(Q(0.22f, side * -0.14f, side * 0.18f, 0.94f));
+        Quaternion origLowerRot = CustomSuitKinematicsMath.NormalizeQuaternion(Q(-0.31f, side * 0.19f, side * -0.11f, 0.92f));
+        Quaternion origHandRot = CustomSuitKinematicsMath.NormalizeQuaternion(Q(-0.18f, side * 0.24f, side * 0.09f, 0.95f));
+
+        Vector3 origLowerPos = TransformPointUniform(origUpperPos, origUpperRot, viewModelScale, bindLowerLocal);
+        Vector3 origHandPos = TransformPointUniform(origLowerPos, origLowerRot, viewModelScale, bindHandLocal);
+
+        float upperLen = CustomSuitKinematicsMath.Distance(origUpperPos, origLowerPos);
+        float forearmLen = CustomSuitKinematicsMath.Distance(origLowerPos, origHandPos);
+
+        // Compute outboard stabilized camera-space targets (which push elbows outboard >= 0.16m
+        // and retract upper arms behind camera to z <= -0.12m).
+        Vector3 vanillaHandCam = V(side * 0.11f, -0.22f, 0.50f);
+        Vector3 vanillaElbowCam = V(side * 0.05f, -0.08f, 0.20f);
+        var targets = CustomSuitKinematicsMath.ComputeFirstPersonArmTargets(
+            vanillaHandCam,
+            vanillaElbowCam,
+            isLeftArm,
+            forearmLen,
+            upperLen,
+            lockHandToVanilla: true);
+
+        Quaternion desiredUpperBaseRot = CustomSuitKinematicsMath.NormalizeQuaternion(Q(0.12f, side * -0.25f, side * 0.30f, 0.91f));
+        Quaternion desiredLowerBaseRot = CustomSuitKinematicsMath.NormalizeQuaternion(Q(-0.42f, side * 0.15f, side * -0.22f, 0.87f));
+        Quaternion desiredHandRot = CustomSuitKinematicsMath.NormalizeQuaternion(Q(-0.28f, side * 0.31f, side * 0.12f, 0.90f));
+
+        float[] fadeWeights = { 1.0f, 0.5f, 0.1f, 0.0f };
+        foreach (float w in fadeWeights)
+        {
+            var solved = CustomSuitKinematicsMath.SolveStabilizedFirstPersonArmPose(
+                hasShoulder: true,
+                origShoulderPos,
+                origShoulderRot,
+                origUpperPos,
+                origUpperRot,
+                origLowerPos,
+                origLowerRot,
+                origHandPos,
+                origHandRot,
+                desiredUpperBaseRot,
+                desiredLowerBaseRot,
+                desiredHandRot,
+                targets.ShoulderCamPos,
+                targets.UpperArmCamPos,
+                targets.ElbowCamPos,
+                targets.HandCamPos,
+                w);
+
+            // Forward kinematics when ForeArm and Hand keep their pristine bindLocalPosition:
+            Vector3 fkLowerWorld = TransformPointUniform(solved.UpperWorldPos, solved.UpperWorldRot, viewModelScale, bindLowerLocal);
+            Vector3 fkHandWorld = TransformPointUniform(fkLowerWorld, solved.LowerWorldRot, viewModelScale, bindHandLocal);
+
+            // Inverse-transform back into parent local space to verify zero lateral/axial localPosition drift:
+            Vector3 recoveredLowerLocal = InverseTransformPointUniform(solved.UpperWorldPos, solved.UpperWorldRot, viewModelScale, fkLowerWorld);
+            Vector3 recoveredHandLocal = InverseTransformPointUniform(fkLowerWorld, solved.LowerWorldRot, viewModelScale, fkHandWorld);
+
+            Assert.Equal(bindLowerLocal.x, recoveredLowerLocal.x, 4);
+            Assert.Equal(bindLowerLocal.y, recoveredLowerLocal.y, 4);
+            Assert.Equal(bindLowerLocal.z, recoveredLowerLocal.z, 4);
+            Assert.Equal(bindHandLocal.x, recoveredHandLocal.x, 4);
+            Assert.Equal(bindHandLocal.y, recoveredHandLocal.y, 4);
+            Assert.Equal(bindHandLocal.z, recoveredHandLocal.z, 4);
+
+            // Verify exact Hand world trajectory at every weight in the fade-out:
+            Vector3 expectedBlendedHand = CustomSuitKinematicsMath.LerpVec3(origHandPos, targets.HandCamPos, w);
+            Assert.InRange(CustomSuitKinematicsMath.Distance(fkHandWorld, expectedBlendedHand), 0f, 1e-4f);
+
+            // Verify exact limb segment lengths never stretch or compress during partial blends:
+            Assert.InRange(CustomSuitKinematicsMath.Distance(solved.UpperWorldPos, fkLowerWorld), upperLen - 1e-4f, upperLen + 1e-4f);
+            Assert.InRange(CustomSuitKinematicsMath.Distance(fkLowerWorld, fkHandWorld), forearmLen - 1e-4f, forearmLen + 1e-4f);
+        }
+
+        // At weight = 0, pose matches the unstabilized vanilla-synced arm pose with zero residual offset.
+        var atZero = CustomSuitKinematicsMath.SolveStabilizedFirstPersonArmPose(
+            hasShoulder: true,
+            origShoulderPos,
+            origShoulderRot,
+            origUpperPos,
+            origUpperRot,
+            origLowerPos,
+            origLowerRot,
+            origHandPos,
+            origHandRot,
+            desiredUpperBaseRot,
+            desiredLowerBaseRot,
+            desiredHandRot,
+            targets.ShoulderCamPos,
+            targets.UpperArmCamPos,
+            targets.ElbowCamPos,
+            targets.HandCamPos,
+            0f);
+
+        Assert.InRange(CustomSuitKinematicsMath.Distance(atZero.UpperWorldPos, origUpperPos), 0f, 1e-6f);
+        Assert.InRange(QuatAbsDot(atZero.UpperWorldRot, origUpperRot), 0.9999f, 1.0001f);
+        Assert.InRange(QuatAbsDot(atZero.LowerWorldRot, origLowerRot), 0.9999f, 1.0001f);
+        Assert.InRange(QuatAbsDot(atZero.HandWorldRot, origHandRot), 0.9999f, 1.0001f);
+    }
+
+    [Fact]
+    public void LegacyDirectChildPositionWrite_CorruptsForeArmLocalPosition_WhereasKinematicSolverKeepsZeroDrift()
+    {
+        Vector3 bindLowerLocal = V(0f, 0.28f, 0f);
+        Vector3 bindHandLocal = V(0f, 0.26f, 0f);
+        Vector3 origUpperPos = V(-0.18f, -0.20f, 0.04f);
+        Quaternion origUpperRot = CustomSuitKinematicsMath.NormalizeQuaternion(Q(0.32f, 0.28f, 0.34f, 0.84f));
+        Vector3 origLowerPos = TransformPointUniform(origUpperPos, origUpperRot, 1f, bindLowerLocal);
+        Quaternion origLowerRot = CustomSuitKinematicsMath.NormalizeQuaternion(Q(-0.25f, 0.22f, -0.18f, 0.92f));
+        Vector3 origHandPos = TransformPointUniform(origLowerPos, origLowerRot, 1f, bindHandLocal);
+
+        var targets = CustomSuitKinematicsMath.ComputeFirstPersonArmTargets(
+            V(-0.05f, -0.24f, 0.48f),
+            V(-0.36f, -0.06f, 0.24f),
+            isLeftArm: true,
+            customForearmLength: 0.26f,
+            customUpperArmLength: 0.28f,
+            lockHandToVanilla: true);
+
+        const float exitBlendWeight = 0.5f;
+        Vector3 blendedUpper = CustomSuitKinematicsMath.LerpVec3(origUpperPos, targets.UpperArmCamPos, exitBlendWeight);
+        Vector3 blendedElbow = CustomSuitKinematicsMath.LerpVec3(origLowerPos, targets.ElbowCamPos, exitBlendWeight);
+        Quaternion swungUpper = CustomSuitKinematicsMath.AimBoneSwingFromBase(
+            origUpperRot,
+            bindLowerLocal,
+            CustomSuitKinematicsMath.Sub(blendedElbow, blendedUpper));
+        Quaternion legacySlerpedUpper = CustomSuitKinematicsMath.SlerpQuat(origUpperRot, swungUpper, exitBlendWeight);
+
+        // Writing world position blendedElbow under Slerp(origUpperRot, swungUpper, 0.5) corrupts localPosition laterally!
+        Vector3 legacyCorruptedLocal = InverseTransformPointUniform(blendedUpper, legacySlerpedUpper, 1f, blendedElbow);
+        float legacyLateralDrift = (float)System.Math.Sqrt(
+            legacyCorruptedLocal.x * legacyCorruptedLocal.x + legacyCorruptedLocal.z * legacyCorruptedLocal.z);
+        Assert.True(legacyLateralDrift > 0.05f);
+        Assert.True(CustomSuitKinematicsMath.Distance(legacyCorruptedLocal, bindLowerLocal) > 0.05f);
+
+        // Solver keeps ForeArm.localPosition == (0, 0.28, 0) with zero lateral X/Z offset:
+        var solved = CustomSuitKinematicsMath.SolveStabilizedFirstPersonArmPose(
+            hasShoulder: false,
+            V(0f, 0f, 0f),
+            Q(0f, 0f, 0f, 1f),
+            origUpperPos,
+            origUpperRot,
+            origLowerPos,
+            origLowerRot,
+            origHandPos,
+            origLowerRot,
+            origUpperRot,
+            origLowerRot,
+            origLowerRot,
+            targets.ShoulderCamPos,
+            targets.UpperArmCamPos,
+            targets.ElbowCamPos,
+            targets.HandCamPos,
+            exitBlendWeight);
+
+        Vector3 cleanElbowWorld = TransformPointUniform(solved.UpperWorldPos, solved.UpperWorldRot, 1f, bindLowerLocal);
+        Vector3 cleanLowerLocal = InverseTransformPointUniform(solved.UpperWorldPos, solved.UpperWorldRot, 1f, cleanElbowWorld);
+        Assert.Equal(0f, cleanLowerLocal.x, 5);
+        Assert.Equal(0.28f, cleanLowerLocal.y, 5);
+        Assert.Equal(0f, cleanLowerLocal.z, 5);
+    }
+
+    [Fact]
+    public void ShouldStabilizeFirstPersonArms_AndSessionUnregisterTeardown_CleanUpCleanly()
+    {
+        Assert.True(CustomSuitKinematicsMath.ShouldStabilizeFirstPersonArms(true, 1f));
+        Assert.True(CustomSuitKinematicsMath.ShouldStabilizeFirstPersonArms(true, 0.5f));
+        Assert.True(CustomSuitKinematicsMath.ShouldStabilizeFirstPersonArms(true, 0.1f));
+        Assert.False(CustomSuitKinematicsMath.ShouldStabilizeFirstPersonArms(true, 0.001f));
+        Assert.False(CustomSuitKinematicsMath.ShouldStabilizeFirstPersonArms(true, 0f));
+        Assert.False(CustomSuitKinematicsMath.ShouldStabilizeFirstPersonArms(true, float.NaN));
+        Assert.False(CustomSuitKinematicsMath.ShouldStabilizeFirstPersonArms(false, 1f));
+
+        object owner = new object();
+        try
+        {
+            ExternalPlayerModelBridge.RegisterOrUpdateSession(new ActiveCustomSuitSessionState
+            {
+                Owner = owner,
+                FirstPersonArmsWeight = 1f
+            });
+            Assert.Equal(1, ExternalPlayerModelBridge.ActiveSessionCount);
+
+            ExternalPlayerModelBridge.RegisterOrUpdateSession(new ActiveCustomSuitSessionState
+            {
+                Owner = owner,
+                FirstPersonArmsWeight = 0f
+            });
+            Assert.Equal(1, ExternalPlayerModelBridge.ActiveSessionCount);
+
+            ExternalPlayerModelBridge.UnregisterSession(owner);
+            Assert.Equal(0, ExternalPlayerModelBridge.ActiveSessionCount);
+        }
+        finally
+        {
+            ExternalPlayerModelBridge.Shutdown();
+        }
+    }
+
+    private static Vector3 TransformPointUniform(Vector3 parentPos, Quaternion parentRot, float uniformScale, Vector3 localPos)
+    {
+        Vector3 scaled = CustomSuitKinematicsMath.Scale(localPos, uniformScale);
+        return CustomSuitKinematicsMath.Add(parentPos, CustomSuitKinematicsMath.RotateVector(parentRot, scaled));
+    }
+
+    private static Vector3 InverseTransformPointUniform(Vector3 parentPos, Quaternion parentRot, float uniformScale, Vector3 worldPos)
+    {
+        Vector3 delta = CustomSuitKinematicsMath.Sub(worldPos, parentPos);
+        Vector3 unrotated = CustomSuitKinematicsMath.RotateVector(CustomSuitKinematicsMath.InverseQuaternion(parentRot), delta);
+        return CustomSuitKinematicsMath.Scale(unrotated, 1f / uniformScale);
+    }
+
+    private static float QuatAbsDot(Quaternion a, Quaternion b) =>
+        System.Math.Abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
 }
