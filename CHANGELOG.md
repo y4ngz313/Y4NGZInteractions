@@ -8,6 +8,7 @@ Last updated: 2026-12-07
 - Synced custom first-person viewmodels on the same frame as live-body weapon overlays, keeping shoulders behind the camera while preserving side-entry forearm roll and distal finger curl.
 - Propagated all 20 third-person finger phalanx poses onto custom humanoid body and shadow rigs, and anchored held props and off-hand IK onto active replacement hands.
 - Fixed custom-suit first-person viewmodel forearms and hands retaining outward `localPosition` offsets after partial-weight exit pose blends, keeping limb segment local positions locked to bind values across fade-outs and session teardown so sprint arms stay aligned.
+- Preserved natural clavicle bind lengths on stabilized custom first-person viewmodels, distributed forearm-to-hand axial pronation roll (`55% / 45%`) while preserving exact final hand pose, and calibrated first-person left/right shoulder rest offsets against the chest frame.
 
 ## 1.1.0
 
