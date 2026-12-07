@@ -24,8 +24,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         internal Transform VanillaArmsAttachBone;
         internal string AttachBonePath;
         internal Vector3 PropLocalPosition;
-        internal Quaternion PropLocalRotation = Quaternion.identity;
-        internal Vector3 PropBaseLocalScale = Vector3.one;
+        internal Quaternion PropLocalRotation = CustomSuitKinematicsMath.Quat(0f, 0f, 0f, 1f);
+        internal Vector3 PropBaseLocalScale = CustomSuitKinematicsMath.Vec3(1f, 1f, 1f);
     }
 
     /// <summary>
@@ -103,6 +103,18 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             "finger5.R", "finger5.R.001"
         };
 
+        private static readonly string[] SubUpperArmChainBoneNames =
+        {
+            "arm.L_lower", "hand.L",
+            "finger1.L", "finger1.L.001", "finger2.L", "finger2.L.001",
+            "finger3.L", "finger3.L.001", "finger4.L", "finger4.L.001",
+            "finger5.L", "finger5.L.001",
+            "arm.R_lower", "hand.R",
+            "finger1.R", "finger1.R.001", "finger2.R", "finger2.R.001",
+            "finger3.R", "finger3.R.001", "finger4.R", "finger4.R.001",
+            "finger5.R", "finger5.R.001"
+        };
+
         private static readonly string[] FingerBoneNames =
         {
             "finger1.L", "finger1.L.001", "finger2.L", "finger2.L.001",
@@ -175,10 +187,29 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             if (owner == null)
                 return;
 
+            PlayerControllerB releasedPlayer = null;
             for (int i = ActiveStates.Count - 1; i >= 0; i--)
             {
                 if (ReferenceEquals(ActiveStates[i].Owner, owner))
+                {
+                    if (ReferenceEquals(releasedPlayer, null))
+                        releasedPlayer = ActiveStates[i].Player;
                     ActiveStates.RemoveAt(i);
+                }
+            }
+
+            if (!ReferenceEquals(releasedPlayer, null) &&
+                !HasActiveSessionForPlayer(releasedPlayer) &&
+                Trackers.TryGetValue(releasedPlayer, out PlayerCustomModelTracker tracker) &&
+                tracker != null)
+            {
+                try
+                {
+                    tracker.RestoreOnSessionEnd();
+                }
+                catch
+                {
+                }
             }
 
             RefreshRunnerState();
@@ -193,6 +224,17 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
         internal static void Shutdown()
         {
+            foreach (KeyValuePair<PlayerControllerB, PlayerCustomModelTracker> kvp in Trackers)
+            {
+                try
+                {
+                    kvp.Value?.RestoreAllBindLocalPositions();
+                }
+                catch
+                {
+                }
+            }
+
             ActiveStates.Clear();
             Trackers.Clear();
             DeadTrackerKeys.Clear();
@@ -656,12 +698,12 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             internal readonly GameObject Root;
             internal readonly Animator Animator;
             internal readonly Renderer[] Renderers;
-            internal readonly Dictionary<string, (Transform bone, Quaternion rotOffset)> BonesByLcName =
-                new Dictionary<string, (Transform bone, Quaternion rotOffset)>(StringComparer.Ordinal);
-            internal readonly Dictionary<HumanBodyBones, (Transform bone, Quaternion rotOffset)> BonesByHuman =
-                new Dictionary<HumanBodyBones, (Transform bone, Quaternion rotOffset)>();
-            internal readonly List<(Transform interBone, Transform distalBone, Quaternion distalRestLocal, bool isLeft)> DistalFingerLinks =
-                new List<(Transform interBone, Transform distalBone, Quaternion distalRestLocal, bool isLeft)>();
+            internal readonly Dictionary<string, (Transform bone, Quaternion rotOffset, Vector3 bindLocalPos)> BonesByLcName =
+                new Dictionary<string, (Transform bone, Quaternion rotOffset, Vector3 bindLocalPos)>(StringComparer.Ordinal);
+            internal readonly Dictionary<HumanBodyBones, (Transform bone, Quaternion rotOffset, Vector3 bindLocalPos)> BonesByHuman =
+                new Dictionary<HumanBodyBones, (Transform bone, Quaternion rotOffset, Vector3 bindLocalPos)>();
+            internal readonly List<(Transform interBone, Transform distalBone, Quaternion distalRestLocal, Vector3 distalBindLocalPos, bool isLeft)> DistalFingerLinks =
+                new List<(Transform interBone, Transform distalBone, Quaternion distalRestLocal, Vector3 distalBindLocalPos, bool isLeft)>();
             internal readonly float HeightScaleRatio;
 
             internal CustomAvatarRigCache(GameObject root)
@@ -708,9 +750,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         continue;
 
                     Quaternion rotOffset = ReadRotationOffset(mapped);
-                    BonesByLcName[lcName] = (mapped, rotOffset);
+                    Vector3 bindLocalPos = mapped.localPosition;
+                    BonesByLcName[lcName] = (mapped, rotOffset, bindLocalPos);
                     if (!BonesByHuman.ContainsKey(human))
-                        BonesByHuman[human] = (mapped, rotOffset);
+                        BonesByHuman[human] = (mapped, rotOffset, bindLocalPos);
                 }
 
                 RegisterDistalFingerLink(Animator, HumanBodyBones.LeftIndexIntermediate, HumanBodyBones.LeftIndexDistal, isLeft: true);
@@ -732,6 +775,40 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 }
             }
 
+            internal void RestoreArmChainBindLocalPositions()
+            {
+                RestoreNamedBindLocalPositions(ArmChainBoneNames);
+                RestoreDistalFingerBindLocalPositions();
+            }
+
+            internal void RestoreSubUpperArmBindLocalPositions()
+            {
+                RestoreNamedBindLocalPositions(SubUpperArmChainBoneNames);
+                RestoreDistalFingerBindLocalPositions();
+            }
+
+            private void RestoreNamedBindLocalPositions(string[] lcNames)
+            {
+                if (Root == null || BonesByLcName.Count == 0)
+                    return;
+
+                for (int i = 0; i < lcNames.Length; i++)
+                {
+                    if (BonesByLcName.TryGetValue(lcNames[i], out var entry) && entry.bone != null)
+                        entry.bone.localPosition = entry.bindLocalPos;
+                }
+            }
+
+            private void RestoreDistalFingerBindLocalPositions()
+            {
+                for (int i = 0; i < DistalFingerLinks.Count; i++)
+                {
+                    var link = DistalFingerLinks[i];
+                    if (link.distalBone != null)
+                        link.distalBone.localPosition = link.distalBindLocalPos;
+                }
+            }
+
             private void RegisterDistalFingerLink(
                 Animator animator,
                 HumanBodyBones interHuman,
@@ -741,7 +818,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 Transform interBone = animator.GetBoneTransform(interHuman);
                 Transform distalBone = animator.GetBoneTransform(distalHuman);
                 if (interBone != null && distalBone != null && ReferenceEquals(distalBone.parent, interBone))
-                    DistalFingerLinks.Add((interBone, distalBone, distalBone.localRotation, isLeft));
+                    DistalFingerLinks.Add((interBone, distalBone, distalBone.localRotation, distalBone.localPosition, isLeft));
             }
 
             private static Quaternion ReadRotationOffset(Transform bone)
@@ -830,12 +907,27 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 return defaultLayer;
             }
 
+            internal void RestoreAllBindLocalPositions()
+            {
+                bodyRig?.RestoreArmChainBindLocalPositions();
+                shadowRig?.RestoreArmChainBindLocalPositions();
+                viewModelRig?.RestoreArmChainBindLocalPositions();
+            }
+
+            internal void RestoreOnSessionEnd()
+            {
+                RestoreAllBindLocalPositions();
+                if (player != null && !player.isPlayerDead)
+                    SyncFromVanillaSkeleton();
+            }
+
             internal void SyncViewModelFromVanillaArmsNow(ActiveCustomSuitSessionState state)
             {
                 if (!HasActiveViewModel || !IsLocalPlayer(player))
                     return;
 
                 EnforceVanillaArmsHiddenForCustomViewModel();
+                viewModelRig.RestoreArmChainBindLocalPositions();
 
                 if (mrBodyComponent != null)
                 {
@@ -856,7 +948,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 Transform dedicatedRoot = state?.CustomArmsSourceRoot;
                 Dictionary<string, Transform> fpSourceMap = ResolveActiveArmsBoneMap(dedicatedRoot);
                 if (fpSourceMap.Count == 0)
+                {
+                    viewModelRig.RestoreSubUpperArmBindLocalPositions();
                     return;
+                }
 
                 if (dedicatedRoot != null)
                 {
@@ -869,7 +964,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 }
 
                 float fpWeight = state != null ? Mathf.Clamp01(state.FirstPersonArmsWeight) : 0f;
-                if (CustomSuitSettings.StabilizeFirstPersonArms && fpWeight > 0.001f &&
+                if (CustomSuitKinematicsMath.ShouldStabilizeFirstPersonArms(CustomSuitSettings.StabilizeFirstPersonArms, fpWeight) &&
                     player.gameplayCamera != null)
                 {
                     bool lockHandToVanilla = state?.PrimaryProp != null;
@@ -887,6 +982,13 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         isLeft: false,
                         fpWeight,
                         lockHandToVanilla);
+                }
+                else
+                {
+                    if (mrBodyComponent == null)
+                        viewModelRig.RestoreArmChainBindLocalPositions();
+                    else
+                        viewModelRig.RestoreSubUpperArmBindLocalPositions();
                 }
             }
 
@@ -987,6 +1089,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             internal void SyncFromVanillaSkeleton()
             {
+                RestoreAllBindLocalPositions();
+
                 if (mrBodyComponent != null)
                 {
                     try
@@ -1128,12 +1232,19 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         CopyHandFingerRotations(viewModelRig, fpSourceMap, isLeft: false);
                     }
 
-                    if (CustomSuitSettings.StabilizeFirstPersonArms && fpWeight > 0.001f &&
+                    if (CustomSuitKinematicsMath.ShouldStabilizeFirstPersonArms(CustomSuitSettings.StabilizeFirstPersonArms, fpWeight) &&
                         player.gameplayCamera != null && fpSourceMap.Count > 0)
                     {
                         bool lockHandToVanilla = state.PrimaryProp != null;
                         StabilizeFirstPersonViewModelArm(viewModelRig, fpSourceMap, player.gameplayCamera.transform, isLeft: true, fpWeight, lockHandToVanilla);
                         StabilizeFirstPersonViewModelArm(viewModelRig, fpSourceMap, player.gameplayCamera.transform, isLeft: false, fpWeight, lockHandToVanilla);
+                    }
+                    else
+                    {
+                        if (mrBodyComponent == null)
+                            viewModelRig.RestoreArmChainBindLocalPositions();
+                        else
+                            viewModelRig.RestoreSubUpperArmBindLocalPositions();
                     }
                 }
             }
@@ -1157,7 +1268,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     return;
                 }
 
-                if (!bodyRig.BonesByHuman.TryGetValue(attachHumanBone, out (Transform bone, Quaternion rotOffset) customAttach) ||
+                if (!bodyRig.BonesByHuman.TryGetValue(attachHumanBone, out var customAttach) ||
                     customAttach.bone == null)
                 {
                     return;
@@ -1371,7 +1482,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
                 vmRig.BonesByLcName.TryGetValue(shoulderKey, out var vmShoulder);
 
-                // Measure the viewmodel's natural limb segment lengths before repositioning.
+                // Ensure ForeArm and Hand start from pristine bind localPositions before measuring
+                // limb segment lengths or solving world-space targets.
+                vmLower.bone.localPosition = vmLower.bindLocalPos;
+                vmHand.bone.localPosition = vmHand.bindLocalPos;
+
                 float upperLen = Mathf.Clamp(Vector3.Distance(vmUpper.bone.position, vmLower.bone.position), 0.16f, 0.44f);
                 float forearmLen = Mathf.Clamp(Vector3.Distance(vmLower.bone.position, vmHand.bone.position), 0.16f, 0.42f);
 
@@ -1393,18 +1508,15 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 Vector3 targetHandWorld = cameraTransform.TransformPoint(targets.HandCamPos);
 
                 Quaternion desiredHandRot = srcHand.rotation * vmHand.rotOffset;
-
-                Vector3 origShoulderPos = vmShoulder.bone != null ? vmShoulder.bone.position : Vector3.zero;
+                bool hasShoulder = vmShoulder.bone != null;
+                Vector3 origShoulderPos = hasShoulder ? vmShoulder.bone.position : Vector3.zero;
+                Quaternion origShoulderRot = hasShoulder ? vmShoulder.bone.rotation : Quaternion.identity;
                 Vector3 origUpperPos = vmUpper.bone.position;
                 Vector3 origLowerPos = vmLower.bone.position;
                 Vector3 origHandPos = vmHand.bone.position;
                 Quaternion origUpperRot = vmUpper.bone.rotation;
                 Quaternion origLowerRot = vmLower.bone.rotation;
-
-                // Capture local bone axes BEFORE modifying any parent rotations so parent swings
-                // never inject axial twist into the forearm or wrist.
-                Vector3 localUpperChildAxis = Quaternion.Inverse(origUpperRot) * (origLowerPos - origUpperPos);
-                Vector3 localLowerChildAxis = Quaternion.Inverse(origLowerRot) * (origHandPos - origLowerPos);
+                Quaternion origHandRot = vmHand.bone.rotation;
 
                 sourceArmMap.TryGetValue(upperKey, out Transform srcUpper);
                 Quaternion desiredUpperBaseRot = srcUpper != null
@@ -1412,47 +1524,40 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     : origUpperRot;
                 Quaternion desiredLowerBaseRot = srcLower.rotation * vmLower.rotOffset;
 
-                Vector3 blendedUpper = Vector3.Lerp(origUpperPos, targetUpperWorld, weight);
-                Vector3 blendedElbow = Vector3.Lerp(origLowerPos, targetElbowWorld, weight);
-                Vector3 blendedHand = Vector3.Lerp(origHandPos, targetHandWorld, weight);
-
-                if (vmShoulder.bone != null)
-                {
-                    Vector3 blendedShoulder = Vector3.Lerp(origShoulderPos, targetShoulderWorld, weight);
-                    vmShoulder.bone.position = blendedShoulder;
-                    Quaternion swungShoulder = CustomSuitKinematicsMath.AimBoneSwing(
-                        vmShoulder.bone.rotation,
-                        vmUpper.bone.position - blendedShoulder,
-                        blendedUpper - blendedShoulder);
-                    vmShoulder.bone.rotation = Quaternion.Slerp(vmShoulder.bone.rotation, swungShoulder, weight);
-                }
-
-                vmUpper.bone.position = blendedUpper;
-                Quaternion swungUpper = localUpperChildAxis.sqrMagnitude > 1e-8f
-                    ? CustomSuitKinematicsMath.AimBoneSwingFromBase(
+                CustomSuitKinematicsMath.StabilizedFirstPersonArmPose solved =
+                    CustomSuitKinematicsMath.SolveStabilizedFirstPersonArmPose(
+                        hasShoulder,
+                        origShoulderPos,
+                        origShoulderRot,
+                        origUpperPos,
+                        origUpperRot,
+                        origLowerPos,
+                        origLowerRot,
+                        origHandPos,
+                        origHandRot,
                         desiredUpperBaseRot,
-                        localUpperChildAxis,
-                        blendedElbow - blendedUpper)
-                    : CustomSuitKinematicsMath.AimBoneSwing(
-                        vmUpper.bone.rotation,
-                        vmLower.bone.position - blendedUpper,
-                        blendedElbow - blendedUpper);
-                vmUpper.bone.rotation = Quaternion.Slerp(origUpperRot, swungUpper, weight);
-
-                vmLower.bone.position = blendedElbow;
-                Quaternion swungLower = localLowerChildAxis.sqrMagnitude > 1e-8f
-                    ? CustomSuitKinematicsMath.AimBoneSwingFromBase(
                         desiredLowerBaseRot,
-                        localLowerChildAxis,
-                        blendedHand - blendedElbow)
-                    : CustomSuitKinematicsMath.AimBoneSwing(
-                        vmLower.bone.rotation,
-                        vmHand.bone.position - blendedElbow,
-                        blendedHand - blendedElbow);
-                vmLower.bone.rotation = Quaternion.Slerp(origLowerRot, swungLower, weight);
+                        desiredHandRot,
+                        targetShoulderWorld,
+                        targetUpperWorld,
+                        targetElbowWorld,
+                        targetHandWorld,
+                        weight);
 
-                vmHand.bone.position = blendedHand;
-                vmHand.bone.rotation = desiredHandRot;
+                if (hasShoulder)
+                    vmShoulder.bone.SetPositionAndRotation(solved.ShoulderWorldPos, solved.ShoulderWorldRot);
+
+                vmUpper.bone.SetPositionAndRotation(solved.UpperWorldPos, solved.UpperWorldRot);
+
+                // Drive ForeArm and Hand purely through parent rotations while keeping their local
+                // positions locked to pristine bind values so partial-weight exit blends never inject
+                // permanent lateral/outboard localPosition offsets.
+                vmLower.bone.localPosition = vmLower.bindLocalPos;
+                vmLower.bone.rotation = solved.LowerWorldRot;
+
+                vmHand.bone.localPosition = vmHand.bindLocalPos;
+                vmHand.bone.rotation = solved.HandWorldRot;
+
                 CopyHandFingerRotations(vmRig, sourceArmMap, isLeft);
             }
 
@@ -1555,6 +1660,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     if (!targetRig.BonesByLcName.TryGetValue(lcName, out var vmEntry) || vmEntry.bone == null)
                         continue;
 
+                    vmEntry.bone.localPosition = vmEntry.bindLocalPos;
                     vmEntry.bone.rotation = srcFinger.rotation * vmEntry.rotOffset;
                 }
 
@@ -1578,6 +1684,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     if (link.interBone == null || link.distalBone == null)
                         continue;
 
+                    link.distalBone.localPosition = link.distalBindLocalPos;
                     Quaternion targetLocal = CustomSuitKinematicsMath.ComputeDistalCurlLocalRotation(
                         link.interBone.localRotation,
                         link.distalRestLocal);
@@ -1688,6 +1795,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
                 if (mrBodyComponent == null)
                 {
+                    RestoreAllBindLocalPositions();
                     bodyRig = null;
                     shadowRig = null;
                     viewModelRig = null;
@@ -1699,11 +1807,20 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 GameObject repViewModel = mrReplacementViewModelField?.GetValue(mrBodyComponent) as GameObject;
 
                 if (!ReferenceEquals(bodyRig?.Root, repModel))
+                {
+                    bodyRig?.RestoreArmChainBindLocalPositions();
                     bodyRig = repModel != null ? new CustomAvatarRigCache(repModel) : null;
+                }
                 if (!ReferenceEquals(shadowRig?.Root, repShadow))
+                {
+                    shadowRig?.RestoreArmChainBindLocalPositions();
                     shadowRig = repShadow != null ? new CustomAvatarRigCache(repShadow) : null;
+                }
                 if (!ReferenceEquals(viewModelRig?.Root, repViewModel))
+                {
+                    viewModelRig?.RestoreArmChainBindLocalPositions();
                     viewModelRig = repViewModel != null ? new CustomAvatarRigCache(repViewModel) : null;
+                }
             }
 
             private void RefreshBetterLethalVrm()
@@ -1727,7 +1844,10 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                             : null;
                         GameObject vrmRoot = vrm10 != null ? vrm10.gameObject : null;
                         if (!ReferenceEquals(bodyRig?.Root, vrmRoot))
+                        {
+                            bodyRig?.RestoreArmChainBindLocalPositions();
                             bodyRig = vrmRoot != null ? new CustomAvatarRigCache(vrmRoot) : null;
+                        }
                     }
                 }
                 catch
