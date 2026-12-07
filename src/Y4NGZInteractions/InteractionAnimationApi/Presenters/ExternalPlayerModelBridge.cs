@@ -706,7 +706,17 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 new List<(Transform interBone, Transform distalBone, Quaternion distalRestLocal, Vector3 distalBindLocalPos, bool isLeft)>();
             internal readonly float HeightScaleRatio;
 
-            internal CustomAvatarRigCache(GameObject root)
+            private readonly bool hasLeftWristBind;
+            private readonly Vector3 leftLocalLowerToHandAxis;
+            private readonly Quaternion leftHandInLowerBindRot;
+            private readonly bool hasRightWristBind;
+            private readonly Vector3 rightLocalLowerToHandAxis;
+            private readonly Quaternion rightHandInLowerBindRot;
+
+            internal CustomAvatarRigCache(
+                GameObject root,
+                Transform firstPersonSpine003 = null,
+                Dictionary<string, Transform> firstPersonArmsBones = null)
             {
                 Root = root;
                 Animator = root != null ? root.GetComponentInChildren<Animator>(true) : null;
@@ -773,6 +783,145 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     if (avatarH > 0.15f)
                         HeightScaleRatio = Mathf.Clamp(avatarH / 1.75f, 0.35f, 2.5f);
                 }
+
+                hasLeftWristBind = TryCaptureWristTwistBind(
+                    "arm.L_lower",
+                    "hand.L",
+                    out leftLocalLowerToHandAxis,
+                    out leftHandInLowerBindRot);
+                hasRightWristBind = TryCaptureWristTwistBind(
+                    "arm.R_lower",
+                    "hand.R",
+                    out rightLocalLowerToHandAxis,
+                    out rightHandInLowerBindRot);
+
+                if (firstPersonSpine003 != null && firstPersonArmsBones != null)
+                {
+                    CalibrateFirstPersonShoulder("shoulder.L", HumanBodyBones.LeftShoulder, firstPersonSpine003, firstPersonArmsBones);
+                    CalibrateFirstPersonShoulder("shoulder.R", HumanBodyBones.RightShoulder, firstPersonSpine003, firstPersonArmsBones);
+                }
+            }
+
+            internal bool TryGetWristTwistBind(
+                bool isLeft,
+                out Vector3 localLowerToHandAxis,
+                out Quaternion handInLowerBindRot)
+            {
+                if (isLeft)
+                {
+                    localLowerToHandAxis = leftLocalLowerToHandAxis;
+                    handInLowerBindRot = leftHandInLowerBindRot;
+                    return hasLeftWristBind;
+                }
+
+                localLowerToHandAxis = rightLocalLowerToHandAxis;
+                handInLowerBindRot = rightHandInLowerBindRot;
+                return hasRightWristBind;
+            }
+
+            private bool TryCaptureWristTwistBind(
+                string lowerKey,
+                string handKey,
+                out Vector3 localLowerToHandAxis,
+                out Quaternion handInLowerBindRot)
+            {
+                localLowerToHandAxis = Vector3.zero;
+                handInLowerBindRot = Quaternion.identity;
+
+                if (!BonesByLcName.TryGetValue(lowerKey, out var lower) || lower.bone == null ||
+                    !BonesByLcName.TryGetValue(handKey, out var hand) || hand.bone == null)
+                {
+                    return false;
+                }
+
+                if (hand.bindLocalPos.sqrMagnitude <= 1e-8f)
+                    return false;
+
+                localLowerToHandAxis = hand.bindLocalPos.normalized;
+                if (!TryExtractRelativeBindRotationFromMesh(lower.bone, hand.bone, out handInLowerBindRot))
+                    handInLowerBindRot = Quaternion.Inverse(lower.rotOffset) * hand.rotOffset;
+
+                return true;
+            }
+
+            private void CalibrateFirstPersonShoulder(
+                string shoulderKey,
+                HumanBodyBones humanShoulder,
+                Transform firstPersonSpine003,
+                Dictionary<string, Transform> firstPersonArmsBones)
+            {
+                if (!BonesByLcName.TryGetValue("spine.003", out var uc) || uc.bone == null ||
+                    !BonesByLcName.TryGetValue(shoulderKey, out var sh) || sh.bone == null ||
+                    !firstPersonArmsBones.TryGetValue(shoulderKey, out Transform srcSh) || srcSh == null)
+                {
+                    return;
+                }
+
+                if (!TryExtractRelativeBindRotationFromMesh(uc.bone, sh.bone, out Quaternion shInUcBind))
+                    shInUcBind = Quaternion.Inverse(uc.rotOffset) * sh.rotOffset;
+
+                Quaternion calibrated = CustomSuitKinematicsMath.CalibrateFirstPersonShoulderOffset(
+                    firstPersonSpine003.rotation,
+                    uc.rotOffset,
+                    srcSh.rotation,
+                    sh.rotOffset,
+                    shInUcBind);
+
+                BonesByLcName[shoulderKey] = (sh.bone, calibrated, sh.bindLocalPos);
+                BonesByHuman[humanShoulder] = (sh.bone, calibrated, sh.bindLocalPos);
+            }
+
+            private bool TryExtractRelativeBindRotationFromMesh(
+                Transform parentBone,
+                Transform childBone,
+                out Quaternion childInParentBindRot)
+            {
+                childInParentBindRot = Quaternion.identity;
+                if (Renderers == null || parentBone == null || childBone == null)
+                    return false;
+
+                for (int r = 0; r < Renderers.Length; r++)
+                {
+                    if (!(Renderers[r] is SkinnedMeshRenderer smr) || smr == null)
+                        continue;
+
+                    Mesh mesh = smr.sharedMesh;
+                    Transform[] bones = smr.bones;
+                    if (mesh == null || bones == null || bones.Length == 0)
+                        continue;
+
+                    int pIdx = -1;
+                    int cIdx = -1;
+                    for (int b = 0; b < bones.Length; b++)
+                    {
+                        if (pIdx < 0 && ReferenceEquals(bones[b], parentBone))
+                            pIdx = b;
+                        if (cIdx < 0 && ReferenceEquals(bones[b], childBone))
+                            cIdx = b;
+                        if (pIdx >= 0 && cIdx >= 0)
+                            break;
+                    }
+
+                    if (pIdx < 0 || cIdx < 0)
+                        continue;
+
+                    Matrix4x4[] bindposes = mesh.bindposes;
+                    if (bindposes == null || pIdx >= bindposes.Length || cIdx >= bindposes.Length)
+                        continue;
+
+                    // bindposes[i] = bone_i_bind.worldToLocal * meshRoot_bind.localToWorld,
+                    // so bindposes[parent] * bindposes[child].inverse == parent_bind^-1 * child_bind.
+                    Matrix4x4 rel = bindposes[pIdx] * bindposes[cIdx].inverse;
+                    Vector3 fwd = new Vector3(rel.m02, rel.m12, rel.m22);
+                    Vector3 up = new Vector3(rel.m01, rel.m11, rel.m21);
+                    if (fwd.sqrMagnitude <= 1e-8f || up.sqrMagnitude <= 1e-8f)
+                        continue;
+
+                    childInParentBindRot = Quaternion.LookRotation(fwd.normalized, up.normalized);
+                    return true;
+                }
+
+                return false;
             }
 
             internal void RestoreArmChainBindLocalPositions()
@@ -1436,6 +1585,22 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                         continue;
 
                     Quaternion targetCustomRot = bodySpaceVanillaWorldRot * customEntry.rotOffset;
+                    if ((lcName == "arm.L_lower" || lcName == "arm.R_lower") &&
+                        rig.TryGetWristTwistBind(lcName == "arm.L_lower", out Vector3 localLowerAxis, out Quaternion handInLowerBind))
+                    {
+                        string handKey = lcName == "arm.L_lower" ? "hand.L" : "hand.R";
+                        if (fpArmMap.TryGetValue(handKey, out Transform fpHand) && fpHand != null &&
+                            rig.BonesByLcName.TryGetValue(handKey, out var customHand) && customHand.bone != null)
+                        {
+                            Quaternion targetHandRot = (handAimFrame * fpHand.rotation) * customHand.rotOffset;
+                            targetCustomRot = CustomSuitKinematicsMath.DistributeForearmTwist(
+                                targetCustomRot,
+                                targetHandRot,
+                                handInLowerBind,
+                                localLowerAxis);
+                        }
+                    }
+
                     customEntry.bone.rotation = weight >= 0.999f
                         ? targetCustomRot
                         : Quaternion.Slerp(customEntry.bone.rotation, targetCustomRot, weight);
@@ -1456,6 +1621,30 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
                     vmEntry.bone.rotation = srcBone.rotation * vmEntry.rotOffset;
                 }
+
+                ApplyViewModelWristTwist(vmRig, isLeft: true);
+                ApplyViewModelWristTwist(vmRig, isLeft: false);
+            }
+
+            private static void ApplyViewModelWristTwist(CustomAvatarRigCache vmRig, bool isLeft)
+            {
+                string lowerKey = isLeft ? "arm.L_lower" : "arm.R_lower";
+                string handKey = isLeft ? "hand.L" : "hand.R";
+                if (!vmRig.TryGetWristTwistBind(isLeft, out Vector3 localLowerAxis, out Quaternion handInLowerBind) ||
+                    !vmRig.BonesByLcName.TryGetValue(lowerKey, out var vmLower) || vmLower.bone == null ||
+                    !vmRig.BonesByLcName.TryGetValue(handKey, out var vmHand) || vmHand.bone == null)
+                {
+                    return;
+                }
+
+                Quaternion preservedHandRot = vmHand.bone.rotation;
+                vmLower.bone.rotation = CustomSuitKinematicsMath.DistributeForearmTwist(
+                    vmLower.bone.rotation,
+                    preservedHandRot,
+                    handInLowerBind,
+                    localLowerAxis);
+                vmHand.bone.localPosition = vmHand.bindLocalPos;
+                vmHand.bone.rotation = preservedHandRot;
             }
 
             private static void StabilizeFirstPersonViewModelArm(
@@ -1523,6 +1712,18 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                     ? srcUpper.rotation * vmUpper.rotOffset
                     : origUpperRot;
                 Quaternion desiredLowerBaseRot = srcLower.rotation * vmLower.rotOffset;
+                if (vmRig.TryGetWristTwistBind(isLeft, out Vector3 localLowerAxis, out Quaternion handInLowerBind))
+                {
+                    Quaternion aimedDesiredLower = CustomSuitKinematicsMath.AimBoneSwingFromBase(
+                        desiredLowerBaseRot,
+                        localLowerAxis,
+                        targetHandWorld - targetElbowWorld);
+                    desiredLowerBaseRot = CustomSuitKinematicsMath.DistributeForearmTwist(
+                        aimedDesiredLower,
+                        desiredHandRot,
+                        handInLowerBind,
+                        localLowerAxis);
+                }
 
                 CustomSuitKinematicsMath.StabilizedFirstPersonArmPose solved =
                     CustomSuitKinematicsMath.SolveStabilizedFirstPersonArmPose(
@@ -1819,7 +2020,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
                 if (!ReferenceEquals(viewModelRig?.Root, repViewModel))
                 {
                     viewModelRig?.RestoreArmChainBindLocalPositions();
-                    viewModelRig = repViewModel != null ? new CustomAvatarRigCache(repViewModel) : null;
+                    viewModelRig = repViewModel != null
+                        ? new CustomAvatarRigCache(repViewModel, armsSpine003, vanillaArmsBones)
+                        : null;
                 }
             }
 

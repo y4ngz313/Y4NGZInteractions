@@ -423,6 +423,8 @@ public sealed class CustomSuitCompatibilityTests
             Assert.InRange(CustomSuitKinematicsMath.Distance(fkHandWorld, expectedBlendedHand), 0f, 1e-4f);
 
             // Verify exact limb segment lengths never stretch or compress during partial blends:
+            float clavicleLen = CustomSuitKinematicsMath.Distance(origShoulderPos, origUpperPos);
+            Assert.InRange(CustomSuitKinematicsMath.Distance(solved.ShoulderWorldPos, solved.UpperWorldPos), clavicleLen - 1e-4f, clavicleLen + 1e-4f);
             Assert.InRange(CustomSuitKinematicsMath.Distance(solved.UpperWorldPos, fkLowerWorld), upperLen - 1e-4f, upperLen + 1e-4f);
             Assert.InRange(CustomSuitKinematicsMath.Distance(fkLowerWorld, fkHandWorld), forearmLen - 1e-4f, forearmLen + 1e-4f);
         }
@@ -550,6 +552,148 @@ public sealed class CustomSuitCompatibilityTests
         {
             ExternalPlayerModelBridge.Shutdown();
         }
+    }
+
+    [Theory]
+    [InlineData(0f, 1f, 0f, 128f)]
+    [InlineData(1f, 0f, 0f, -140f)]
+    [InlineData(-1f, 0f, 0f, 112f)]
+    public void DistributeForearmTwist_SplitsAxialRoll55To45_AndPreservesExactHandWorldPose(
+        float axisX,
+        float axisY,
+        float axisZ,
+        float rollDegrees)
+    {
+        Vector3 localAxis = V(axisX, axisY, axisZ);
+        Vector3 orthoAxis = System.Math.Abs(axisZ) < 0.9f ? V(0f, 0f, 1f) : V(0f, 1f, 0f);
+        Vector3 bindHandLocal = CustomSuitKinematicsMath.Scale(localAxis, 0.23f);
+
+        Quaternion forearmBind = AxisAngle(V(0.35f, 0.55f, -0.45f), 44f);
+        Quaternion handBind = CustomSuitKinematicsMath.MultiplyQuat(
+            forearmBind,
+            AxisAngle(V(-0.2f, 0.4f, 0.85f), 18f));
+        Quaternion handInForearmBind = CustomSuitKinematicsMath.MultiplyQuat(
+            CustomSuitKinematicsMath.InverseQuaternion(forearmBind),
+            handBind);
+
+        Quaternion untwistedForearm = AxisAngle(V(-0.45f, 0.72f, 0.22f), 58f);
+        Quaternion wristDelta = CustomSuitKinematicsMath.MultiplyQuat(
+            AxisAngle(localAxis, rollDegrees),
+            AxisAngle(orthoAxis, 28f));
+        Quaternion targetHand = CustomSuitKinematicsMath.NormalizeQuaternion(
+            CustomSuitKinematicsMath.MultiplyQuat(
+                CustomSuitKinematicsMath.MultiplyQuat(untwistedForearm, wristDelta),
+                handInForearmBind));
+
+        Quaternion twistedForearm = CustomSuitKinematicsMath.DistributeForearmTwist(
+            untwistedForearm,
+            targetHand,
+            handInForearmBind,
+            localAxis);
+
+        Quaternion forearmAddedLocal = CustomSuitKinematicsMath.MultiplyQuat(
+            CustomSuitKinematicsMath.InverseQuaternion(untwistedForearm),
+            twistedForearm);
+        float forearmDeg = CustomSuitKinematicsMath.ExtractAxialTwistRadians(
+            Q(0f, 0f, 0f, 1f),
+            forearmAddedLocal,
+            Q(0f, 0f, 0f, 1f),
+            localAxis,
+            out _) * 180f / (float)System.Math.PI;
+        Assert.InRange(forearmDeg, rollDegrees * 0.55f - 0.05f, rollDegrees * 0.55f + 0.05f);
+
+        float remainingWristDeg = CustomSuitKinematicsMath.ExtractAxialTwistRadians(
+            twistedForearm,
+            targetHand,
+            handInForearmBind,
+            localAxis,
+            out _) * 180f / (float)System.Math.PI;
+        Assert.InRange(remainingWristDeg, rollDegrees * 0.45f - 0.05f, rollDegrees * 0.45f + 0.05f);
+
+        // Axial roll around localAxis never displaces the child Hand world position:
+        Vector3 handBefore = TransformPointUniform(V(0.2f, 1.4f, 0.1f), untwistedForearm, 1f, bindHandLocal);
+        Vector3 handAfter = TransformPointUniform(V(0.2f, 1.4f, 0.1f), twistedForearm, 1f, bindHandLocal);
+        Assert.InRange(CustomSuitKinematicsMath.Distance(handBefore, handAfter), 0f, 1e-6f);
+    }
+
+    [Fact]
+    public void SolveStabilizedFirstPersonArmPose_NaturalScaleShortArm_PreservesClavicleBindLengthWithoutStretch()
+    {
+        // Natural-scale custom avatar (clavicle = 0.145m, upper = 0.23m, forearm = 0.22m) reaching a
+        // forward weapon grip at z = +0.52m while ComputeFirstPersonArmTargets clamps targetShoulderCam to z = -0.32m.
+        Vector3 origShoulderPos = V(-0.04f, -0.22f, -0.08f);
+        Vector3 origUpperPos = V(-0.185f, -0.22f, -0.08f); // clavicleLen = 0.145m
+        Vector3 origLowerPos = V(-0.185f, -0.45f, -0.08f); // upperLen = 0.230m
+        Vector3 origHandPos = V(-0.185f, -0.45f, 0.14f);   // forearmLen = 0.220m
+        Quaternion id = Q(0f, 0f, 0f, 1f);
+
+        var targets = CustomSuitKinematicsMath.ComputeFirstPersonArmTargets(
+            V(-0.08f, -0.22f, 0.52f),
+            V(-0.18f, -0.28f, 0.30f),
+            isLeftArm: true,
+            customForearmLength: 0.22f,
+            customUpperArmLength: 0.23f,
+            lockHandToVanilla: true);
+
+        var solved = CustomSuitKinematicsMath.SolveStabilizedFirstPersonArmPose(
+            hasShoulder: true,
+            origShoulderPos,
+            id,
+            origUpperPos,
+            id,
+            origLowerPos,
+            id,
+            origHandPos,
+            id,
+            id,
+            id,
+            id,
+            targets.ShoulderCamPos,
+            targets.UpperArmCamPos,
+            targets.ElbowCamPos,
+            targets.HandCamPos,
+            weight: 1f);
+
+        // Clavicle distance stays strictly equal to 0.145m instead of stretching >0.40m back to z = -0.32m:
+        Assert.InRange(
+            CustomSuitKinematicsMath.Distance(solved.ShoulderWorldPos, solved.UpperWorldPos),
+            0.1449f,
+            0.1451f);
+    }
+
+    [Fact]
+    public void CalibrateFirstPersonShoulderOffset_EliminatesAsymmetricSourceShoulderRestRoll()
+    {
+        Quaternion armsSpine003Rest = Q(-0.0455f, 0f, 0f, 0.9990f);
+        Quaternion upperChestOffset = Q(-0.0114f, 0f, 0f, 0.9999f);
+        Quaternion asymmetricSrcShoulderL = Q(0.0280f, -0.0841f, 0.6872f, 0.7210f);
+        Quaternion raw3PShoulderOffset = Q(-0.0922f, 0.0004f, 0.0085f, 0.9957f);
+        Quaternion authoredShoulderInUpperChestBind = CustomSuitKinematicsMath.NormalizeQuaternion(
+            Q(-0.5208f, 0.4449f, 0.5573f, 0.4693f));
+
+        Quaternion calibrated = CustomSuitKinematicsMath.CalibrateFirstPersonShoulderOffset(
+            armsSpine003Rest,
+            upperChestOffset,
+            asymmetricSrcShoulderL,
+            raw3PShoulderOffset,
+            authoredShoulderInUpperChestBind);
+
+        Quaternion posedUpperChest = CustomSuitKinematicsMath.MultiplyQuat(armsSpine003Rest, upperChestOffset);
+        Quaternion posedShoulder = CustomSuitKinematicsMath.MultiplyQuat(asymmetricSrcShoulderL, calibrated);
+        Quaternion posedLocalShoulder = CustomSuitKinematicsMath.MultiplyQuat(
+            CustomSuitKinematicsMath.InverseQuaternion(posedUpperChest),
+            posedShoulder);
+
+        Assert.InRange(QuatAbsDot(posedLocalShoulder, authoredShoulderInUpperChestBind), 0.9999f, 1.0001f);
+    }
+
+    private static Quaternion AxisAngle(Vector3 axis, float degrees)
+    {
+        Vector3 n = CustomSuitKinematicsMath.Normalize(axis);
+        float halfRad = degrees * (float)System.Math.PI / 360f;
+        float s = (float)System.Math.Sin(halfRad);
+        return CustomSuitKinematicsMath.NormalizeQuaternion(
+            Q(n.x * s, n.y * s, n.z * s, (float)System.Math.Cos(halfRad)));
     }
 
     private static Vector3 TransformPointUniform(Vector3 parentPos, Quaternion parentRot, float uniformScale, Vector3 localPos)

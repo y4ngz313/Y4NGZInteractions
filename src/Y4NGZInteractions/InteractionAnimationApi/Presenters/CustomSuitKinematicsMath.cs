@@ -28,6 +28,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
         internal const float TwoHandedFullEngageMeters = 0.54f;
         internal const float TwoHandedDisengageMeters = 0.80f;
         internal const float MaxIkStretchFraction = 0.995f;
+        internal const float DefaultForearmTwistShare = 0.55f;
         private const float DirectionEpsilonSqr = 1e-8f;
 
         internal readonly struct FirstPersonArmTargets
@@ -153,7 +154,15 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
             Quaternion solvedShoulderRot = NormalizeQuaternion(origShoulderRot);
             if (hasShoulder)
             {
-                solvedShoulderPos = LerpVec3(origShoulderPos, targetShoulderWorld, w);
+                float actualClavicleLen = Length(Sub(origUpperPos, origShoulderPos));
+                Vector3 rawBlendedShoulder = LerpVec3(origShoulderPos, targetShoulderWorld, w);
+                Vector3 upperToShoulderDir = Sub(rawBlendedShoulder, kinematicUpper);
+                if (LengthSqr(upperToShoulderDir) <= DirectionEpsilonSqr)
+                    upperToShoulderDir = Sub(origShoulderPos, origUpperPos);
+
+                solvedShoulderPos = actualClavicleLen > 1e-5f && LengthSqr(upperToShoulderDir) > DirectionEpsilonSqr
+                    ? Add(kinematicUpper, Scale(Normalize(upperToShoulderDir), actualClavicleLen))
+                    : rawBlendedShoulder;
                 solvedShoulderRot = AimBoneSwing(
                     origShoulderRot,
                     Sub(origUpperPos, origShoulderPos),
@@ -332,6 +341,116 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Presenters
 
             Vector3 baseChildDirWorld = RotateVector(baseWorldRotation, localChildAxis);
             return AimBoneSwing(baseWorldRotation, baseChildDirWorld, desiredDirWorld);
+        }
+
+        /// <summary>
+        /// Extracts the signed axial twist angle (in radians) between an untwisted forearm world
+        /// orientation and a target hand world orientation relative to their bind-pose relationship
+        /// around the forearm's longitudinal child axis.
+        /// </summary>
+        internal static float ExtractAxialTwistRadians(
+            Quaternion untwistedForearmWorldRot,
+            Quaternion finalHandWorldRot,
+            Quaternion handInForearmBindRot,
+            Vector3 localForearmToHandAxis,
+            out float poleFade)
+        {
+            poleFade = 0f;
+            Vector3 axis = Normalize(localForearmToHandAxis);
+            if (LengthSqr(axis) <= DirectionEpsilonSqr)
+                return 0f;
+
+            Quaternion rf = NormalizeQuaternion(untwistedForearmWorldRot);
+            Quaternion rh = NormalizeQuaternion(finalHandWorldRot);
+            Quaternion bindRel = NormalizeQuaternion(handInForearmBindRot);
+
+            Quaternion delta = NormalizeQuaternion(
+                MultiplyQuat(MultiplyQuat(InverseQuaternion(rf), rh), InverseQuaternion(bindRel)));
+            if (delta.w < 0f)
+                delta = Quat(-delta.x, -delta.y, -delta.z, -delta.w);
+
+            float proj = Dot(Vec3(delta.x, delta.y, delta.z), axis);
+            float twistMag = (float)Math.Sqrt(proj * proj + delta.w * delta.w);
+            if (twistMag <= 1e-4f || float.IsNaN(twistMag))
+                return 0f;
+
+            if (twistMag >= 0.25f)
+            {
+                poleFade = 1f;
+            }
+            else if (twistMag > 0.05f)
+            {
+                float t = (twistMag - 0.05f) / 0.20f;
+                poleFade = t * t * (3f - 2f * t);
+            }
+
+            return 2f * (float)Math.Atan2(proj / twistMag, delta.w / twistMag);
+        }
+
+        /// <summary>
+        /// Distributes a fraction (<paramref name="forearmTwistShare"/>, default <c>0.55</c>) of the
+        /// forearm-to-hand axial pronation/supination roll onto the forearm bone around
+        /// <paramref name="localForearmToHandAxis"/> while preserving the exact final world rotation
+        /// and world position of the child hand bone.
+        /// </summary>
+        internal static Quaternion DistributeForearmTwist(
+            Quaternion untwistedForearmWorldRot,
+            Quaternion finalHandWorldRot,
+            Quaternion handInForearmBindRot,
+            Vector3 localForearmToHandAxis,
+            float forearmTwistShare = DefaultForearmTwistShare)
+        {
+            Quaternion rf = NormalizeQuaternion(untwistedForearmWorldRot);
+            float share = Clamp(forearmTwistShare, 0f, 1f);
+            if (share <= 1e-5f)
+                return rf;
+
+            Vector3 axis = Normalize(localForearmToHandAxis);
+            if (LengthSqr(axis) <= DirectionEpsilonSqr)
+                return rf;
+
+            float twistRad = ExtractAxialTwistRadians(
+                rf,
+                finalHandWorldRot,
+                handInForearmBindRot,
+                axis,
+                out float poleFade);
+
+            float appliedRad = twistRad * share * poleFade;
+            if (Math.Abs(appliedRad) <= 1e-6f)
+                return rf;
+
+            float half = appliedRad * 0.5f;
+            float sinH = (float)Math.Sin(half);
+            float cosH = (float)Math.Cos(half);
+            Quaternion localTwist = Quat(axis.x * sinH, axis.y * sinH, axis.z * sinH, cosH);
+            return NormalizeQuaternion(MultiplyQuat(rf, localTwist));
+        }
+
+        /// <summary>
+        /// Calibrates a first-person viewmodel shoulder rotation offset against the first-person arms
+        /// chest/shoulder rest frame so asymmetric prefab shoulder rolls on the source arms rig never
+        /// twist custom humanoid clavicles out of their authored bind relationship to the upper chest.
+        /// </summary>
+        internal static Quaternion CalibrateFirstPersonShoulderOffset(
+            Quaternion armsSpine003RestWorldRot,
+            Quaternion upperChestRotOffset,
+            Quaternion srcShoulderRestWorldRot,
+            Quaternion rawShoulderRotOffset,
+            Quaternion vmShoulderInUpperChestBindRot)
+        {
+            float srcMag = srcShoulderRestWorldRot.x * srcShoulderRestWorldRot.x +
+                           srcShoulderRestWorldRot.y * srcShoulderRestWorldRot.y +
+                           srcShoulderRestWorldRot.z * srcShoulderRestWorldRot.z +
+                           srcShoulderRestWorldRot.w * srcShoulderRestWorldRot.w;
+            if (srcMag <= 1e-12f)
+                return NormalizeQuaternion(rawShoulderRotOffset);
+
+            Quaternion posedUpperChestRest = MultiplyQuat(armsSpine003RestWorldRot, upperChestRotOffset);
+            Quaternion desiredShoulderRest = MultiplyQuat(
+                posedUpperChestRest,
+                NormalizeQuaternion(vmShoulderInUpperChestBindRot));
+            return NormalizeQuaternion(MultiplyQuat(InverseQuaternion(srcShoulderRestWorldRot), desiredShoulderRest));
         }
 
         /// <summary>
