@@ -1,14 +1,17 @@
 # Changelog
 
-Last updated: 2026-12-07
+Last updated: 2026-12-13
+
+## 1.1.2
+
+- Fixed custom-suit forearms and hands drifting out of place when a first-person animation ends or fades into sprinting.
+- Kept custom arm proportions and shoulder alignment intact and spread wrist rotation between the forearm and hand.
 
 ## 1.1.1
 
 - Added universal 3D custom-suit compatibility (`ModelReplacementAPI`, `LethalVRM`, and humanoid body replacements) across `PlayableOverlay`, `LiveBodyAnimator`, and `DedicatedLocalViewmodel` presenters.
 - Synced custom first-person viewmodels on the same frame as live-body weapon overlays, keeping shoulders behind the camera while preserving side-entry forearm roll and distal finger curl.
 - Propagated all 20 third-person finger phalanx poses onto custom humanoid body and shadow rigs, and anchored held props and off-hand IK onto active replacement hands.
-- Fixed custom-suit first-person viewmodel forearms and hands retaining outward `localPosition` offsets after partial-weight exit pose blends, keeping limb segment local positions locked to bind values across fade-outs and session teardown so sprint arms stay aligned.
-- Preserved natural clavicle bind lengths on stabilized custom first-person viewmodels, distributed forearm-to-hand axial pronation roll (`55% / 45%`) while preserving exact final hand pose, and calibrated first-person left/right shoulder rest offsets against the chest frame.
 
 ## 1.1.0
 
