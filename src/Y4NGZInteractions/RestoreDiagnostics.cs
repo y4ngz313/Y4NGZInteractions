@@ -3183,10 +3183,15 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 string name = string.IsNullOrWhiteSpace(player.playerUsername)
                     ? player.name
                     : player.playerUsername;
+                string clientIdLabel =
+                    InteractionAnimationApi.Networking.LCInteractionNetworkSync.TryGetPlayerClientId(
+                        player, out ulong clientId)
+                    ? clientId.ToString(CultureInfo.InvariantCulture)
+                    : "unassigned";
                 return string.Concat(
                     SanitizeLogValue(name),
                     " (clientId=",
-                    player.actualClientId.ToString(CultureInfo.InvariantCulture),
+                    clientIdLabel,
                     ")");
             }
             catch
