@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using GameNetcodeStuff;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.LowLevel;
 using Xunit;
@@ -65,6 +68,148 @@ public sealed class NetworkSyncAndStabilityTests : IDisposable
         Assert.True(LCInteractionNetworkSync.IsSenderAuthorized(senderClientId: 0UL, targetPlayerClientId: 3UL, serverClientId: 0UL));
         Assert.True(LCInteractionNetworkSync.IsSenderAuthorized(senderClientId: 3UL, targetPlayerClientId: 3UL, serverClientId: 0UL));
         Assert.False(LCInteractionNetworkSync.IsSenderAuthorized(senderClientId: 2UL, targetPlayerClientId: 3UL, serverClientId: 0UL));
+    }
+
+    [Fact]
+    public void NetworkSyncClientSenderAuthorizationAllowsServerOnly()
+    {
+        Assert.True(LCInteractionNetworkSync.IsClientSenderAuthorized(senderClientId: 0UL, serverClientId: 0UL));
+        Assert.False(LCInteractionNetworkSync.IsClientSenderAuthorized(senderClientId: 1UL, serverClientId: 0UL));
+        Assert.False(LCInteractionNetworkSync.IsClientSenderAuthorized(senderClientId: 2UL, serverClientId: 0UL));
+    }
+
+    [Fact]
+    public void NetworkSyncRegistersPerCustomMessagingManagerAndResetsAcrossLobbies()
+    {
+        var lobby1Messaging = (CustomMessagingManager)RuntimeHelpers.GetUninitializedObject(typeof(CustomMessagingManager));
+        var lobby2Messaging = (CustomMessagingManager)RuntimeHelpers.GetUninitializedObject(typeof(CustomMessagingManager));
+        var registered = new List<CustomMessagingManager>();
+        var unregistered = new List<CustomMessagingManager>();
+
+        LCInteractionNetworkSync.Reset(unregister: null);
+        try
+        {
+            Assert.True(LCInteractionNetworkSync.EnsureRegisteredOn(
+                lobby1Messaging, registered.Add, unregistered.Add));
+            Assert.Same(lobby1Messaging, LCInteractionNetworkSync.RegisteredMessagingManager);
+            Assert.Single(registered);
+            Assert.Empty(unregistered);
+
+            // Idempotent when the same CustomMessagingManager is still active.
+            Assert.True(LCInteractionNetworkSync.EnsureRegisteredOn(
+                lobby1Messaging, registered.Add, unregistered.Add));
+            Assert.Single(registered);
+            Assert.Empty(unregistered);
+
+            // Seed a Lobby #1 remote handle so we prove a new CustomMessagingManager clears stale lobby state.
+            var remoteHandles = (Dictionary<ulong, InteractionAnimationHandle>)typeof(LCInteractionNetworkSync)
+                .GetField("RemoteHandlesByPlayer", BindingFlags.Static | BindingFlags.NonPublic)!
+                .GetValue(null)!;
+            remoteHandles[1UL] = InteractionAnimationHandle.NewHandle();
+            Assert.Equal(1, LCInteractionNetworkSync.TrackedRemoteHandleCount);
+
+            // Lobby #2 brings a new CustomMessagingManager even on the same DontDestroyOnLoad NetworkManager.
+            Assert.True(LCInteractionNetworkSync.EnsureRegisteredOn(
+                lobby2Messaging, registered.Add, unregistered.Add));
+            Assert.Same(lobby2Messaging, LCInteractionNetworkSync.RegisteredMessagingManager);
+            Assert.Equal(0, LCInteractionNetworkSync.TrackedRemoteHandleCount);
+            Assert.Equal(2, registered.Count);
+            Assert.Same(lobby2Messaging, registered[1]);
+            Assert.Single(unregistered);
+            Assert.Same(lobby1Messaging, unregistered[0]);
+
+            // Disconnect reset unregisters and clears the cached messaging manager and tracked state so Lobby #3 re-registers.
+            remoteHandles[2UL] = InteractionAnimationHandle.NewHandle();
+            Assert.Equal(1, LCInteractionNetworkSync.TrackedRemoteHandleCount);
+            LCInteractionNetworkSync.Reset(unregistered.Add);
+            Assert.Null(LCInteractionNetworkSync.RegisteredMessagingManager);
+            Assert.Equal(0, LCInteractionNetworkSync.TrackedRemoteHandleCount);
+            Assert.Equal(0, LCInteractionNetworkSync.TrackedLocalRecordCount);
+            Assert.Equal(2, unregistered.Count);
+            Assert.Same(lobby2Messaging, unregistered[1]);
+
+            Assert.True(LCInteractionNetworkSync.EnsureRegisteredOn(
+                lobby2Messaging, registered.Add, unregistered.Add));
+            Assert.Same(lobby2Messaging, LCInteractionNetworkSync.RegisteredMessagingManager);
+            Assert.Equal(3, registered.Count);
+
+            // Failed registration leaves no stale latch.
+            LCInteractionNetworkSync.Reset(unregister: null);
+            Assert.False(LCInteractionNetworkSync.EnsureRegisteredOn(
+                lobby1Messaging,
+                _ => throw new InvalidOperationException("boom"),
+                unregistered.Add));
+            Assert.Null(LCInteractionNetworkSync.RegisteredMessagingManager);
+        }
+        finally
+        {
+            LCInteractionNetworkSync.Reset(unregister: null);
+        }
+    }
+
+    [Fact]
+    public void NetworkSyncResolvesSpawnedOwnerClientIdAndRejectsUnoccupiedServerSlots()
+    {
+        // Host occupies slot 0 with ServerClientId.
+        Assert.True(LCInteractionNetworkSync.TryResolvePlayerClientId(
+            isSpawned: true, ownerClientId: 0UL, playerSlotId: 0UL, serverClientId: 0UL, out ulong hostId));
+        Assert.Equal(0UL, hostId);
+
+        // Connected non-host clients resolve via OwnerClientId (including 3+ late joiners whose actualClientId may still be 0).
+        Assert.True(LCInteractionNetworkSync.TryResolvePlayerClientId(
+            isSpawned: true, ownerClientId: 1UL, playerSlotId: 1UL, serverClientId: 0UL, out ulong client1Id));
+        Assert.Equal(1UL, client1Id);
+
+        Assert.True(LCInteractionNetworkSync.TryResolvePlayerClientId(
+            isSpawned: true, ownerClientId: 5UL, playerSlotId: 2UL, serverClientId: 0UL, out ulong lateJoinerId));
+        Assert.Equal(5UL, lateJoinerId);
+
+        // Unoccupied server-owned slots (playerSlotId != 0, OwnerClientId == ServerClientId) must never alias Host 0UL.
+        Assert.False(LCInteractionNetworkSync.TryResolvePlayerClientId(
+            isSpawned: true, ownerClientId: 0UL, playerSlotId: 1UL, serverClientId: 0UL, out _));
+        Assert.False(LCInteractionNetworkSync.TryResolvePlayerClientId(
+            isSpawned: true, ownerClientId: 0UL, playerSlotId: 2UL, serverClientId: 0UL, out _));
+        Assert.False(LCInteractionNetworkSync.TryResolvePlayerClientId(
+            isSpawned: true, ownerClientId: 0UL, playerSlotId: 3UL, serverClientId: 0UL, out _));
+
+        // Unspawned or null players do not resolve.
+        Assert.False(LCInteractionNetworkSync.TryResolvePlayerClientId(
+            isSpawned: false, ownerClientId: 0UL, playerSlotId: 0UL, serverClientId: 0UL, out _));
+        Assert.False(LCInteractionNetworkSync.TryGetPlayerClientId(null, out _));
+    }
+
+    [Fact]
+    public void NetworkSyncDisconnectPatchTargetsVanillaDisconnectAndResetsState()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        Assert.NotNull(typeof(GameNetworkManager).GetMethod(nameof(GameNetworkManager.Disconnect), flags));
+
+        MethodInfo onDisconnect = typeof(InteractionNetworkSyncDisconnectPatch)
+            .GetMethod("OnDisconnect", BindingFlags.Static | BindingFlags.NonPublic);
+        Assert.NotNull(onDisconnect);
+
+        var lobbyMessaging = (CustomMessagingManager)RuntimeHelpers.GetUninitializedObject(typeof(CustomMessagingManager));
+        var remoteHandles = (Dictionary<ulong, InteractionAnimationHandle>)typeof(LCInteractionNetworkSync)
+            .GetField("RemoteHandlesByPlayer", BindingFlags.Static | BindingFlags.NonPublic)!
+            .GetValue(null)!;
+
+        LCInteractionNetworkSync.Reset(unregister: null);
+        try
+        {
+            Assert.True(LCInteractionNetworkSync.EnsureRegisteredOn(lobbyMessaging, _ => { }, _ => { }));
+            remoteHandles[3UL] = InteractionAnimationHandle.NewHandle();
+            Assert.Same(lobbyMessaging, LCInteractionNetworkSync.RegisteredMessagingManager);
+            Assert.Equal(1, LCInteractionNetworkSync.TrackedRemoteHandleCount);
+
+            onDisconnect.Invoke(null, null);
+            Assert.Null(LCInteractionNetworkSync.RegisteredMessagingManager);
+            Assert.Equal(0, LCInteractionNetworkSync.TrackedRemoteHandleCount);
+            Assert.Equal(0, LCInteractionNetworkSync.TrackedLocalRecordCount);
+        }
+        finally
+        {
+            LCInteractionNetworkSync.Reset(unregister: null);
+        }
     }
 
     [Fact]

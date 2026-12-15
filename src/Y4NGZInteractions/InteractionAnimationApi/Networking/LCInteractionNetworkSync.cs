@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using GameNetcodeStuff;
+using HarmonyLib;
 using Unity.Collections;
 using Unity.Netcode;
 
@@ -124,7 +125,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
             new Dictionary<ulong, InteractionAnimationHandle>();
         private static readonly Dictionary<InteractionAnimationHandle, SyncedLocalRecord> LocalSyncedRecords =
             new Dictionary<InteractionAnimationHandle, SyncedLocalRecord>();
-        private static NetworkManager registeredManager;
+        private static CustomMessagingManager registeredMessagingManager;
+
+        internal static CustomMessagingManager RegisteredMessagingManager => registeredMessagingManager;
+        internal static int TrackedRemoteHandleCount => RemoteHandlesByPlayer.Count;
+        internal static int TrackedLocalRecordCount => LocalSyncedRecords.Count;
 
         /// <summary>
         /// Ensures the named-message handler is registered on the active <see cref="NetworkManager"/>.
@@ -136,20 +141,46 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
             NetworkManager manager = NetworkManager.Singleton;
             if (manager == null || manager.CustomMessagingManager == null || !manager.IsListening)
                 return false;
-            if (ReferenceEquals(registeredManager, manager))
+
+            return EnsureRegisteredOn(
+                manager.CustomMessagingManager,
+                RegisterNamedHandler,
+                UnregisterNamedHandler);
+        }
+
+        internal static bool EnsureRegisteredOn(
+            CustomMessagingManager messagingManager,
+            Action<CustomMessagingManager> register,
+            Action<CustomMessagingManager> unregister)
+        {
+            if (messagingManager == null || register == null)
+                return false;
+            if (ReferenceEquals(registeredMessagingManager, messagingManager))
                 return true;
+
+            if (registeredMessagingManager != null)
+                Reset(unregister);
 
             try
             {
-                manager.CustomMessagingManager.RegisterNamedMessageHandler(
-                    MessageChannelName, OnMessageReceived);
-                registeredManager = manager;
+                register(messagingManager);
+                registeredMessagingManager = messagingManager;
                 return true;
             }
             catch
             {
                 return false;
             }
+        }
+
+        private static void RegisterNamedHandler(CustomMessagingManager messagingManager)
+        {
+            messagingManager.RegisterNamedMessageHandler(MessageChannelName, OnMessageReceived);
+        }
+
+        private static void UnregisterNamedHandler(CustomMessagingManager messagingManager)
+        {
+            messagingManager.UnregisterNamedMessageHandler(MessageChannelName);
         }
 
         /// <summary>
@@ -165,9 +196,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
             if (!LCInteractionAnimationAPI.TryStartInteraction(request, out localHandle, out reason))
                 return false;
 
-            if (EnsureRegistered() && request?.Player != null)
+            if (EnsureRegistered() && TryGetPlayerClientId(request?.Player, out ulong targetId))
             {
-                ulong targetId = request.Player.actualClientId;
                 LocalSyncedRecords[localHandle] = new SyncedLocalRecord(
                     targetId, request.PackId, request.InteractionId);
                 var packet = new InteractionSyncPacket(
@@ -239,26 +269,79 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
             return senderClientId == serverClientId || senderClientId == targetPlayerClientId;
         }
 
+        internal static bool IsClientSenderAuthorized(
+            ulong senderClientId,
+            ulong serverClientId)
+        {
+            return senderClientId == serverClientId;
+        }
+
+        internal static bool TryResolvePlayerClientId(
+            bool isSpawned,
+            ulong ownerClientId,
+            ulong playerSlotId,
+            ulong serverClientId,
+            out ulong clientId)
+        {
+            if (!isSpawned)
+            {
+                clientId = 0UL;
+                return false;
+            }
+
+            // Unoccupied player slots remain server-owned (OwnerClientId == ServerClientId) while
+            // carrying a non-zero slot index; gate ServerClientId on slot 0 so they never alias Host.
+            if (ownerClientId == serverClientId && playerSlotId != 0UL)
+            {
+                clientId = 0UL;
+                return false;
+            }
+
+            clientId = ownerClientId;
+            return true;
+        }
+
+        internal static bool TryGetPlayerClientId(PlayerControllerB player, out ulong clientId)
+        {
+            clientId = 0UL;
+            if (ReferenceEquals(player, null) || player == null || !player.IsSpawned)
+                return false;
+
+            return TryResolvePlayerClientId(
+                isSpawned: true,
+                player.OwnerClientId,
+                player.playerClientId,
+                NetworkManager.ServerClientId,
+                out clientId);
+        }
+
         internal static void Reset()
         {
-            try
+            Reset(UnregisterNamedHandler);
+        }
+
+        internal static void Reset(Action<CustomMessagingManager> unregister)
+        {
+            CustomMessagingManager previous = registeredMessagingManager;
+            registeredMessagingManager = null;
+            if (previous != null && unregister != null)
             {
-                if (registeredManager != null && registeredManager.CustomMessagingManager != null)
+                try
                 {
-                    registeredManager.CustomMessagingManager.UnregisterNamedMessageHandler(
-                        MessageChannelName);
+                    unregister(previous);
                 }
+                catch { }
             }
-            catch { }
-            registeredManager = null;
             RemoteHandlesByPlayer.Clear();
             LocalSyncedRecords.Clear();
         }
 
         private static void SendPacket(InteractionSyncPacket packet)
         {
-            NetworkManager manager = registeredManager;
+            NetworkManager manager = NetworkManager.Singleton;
             if (manager == null || manager.CustomMessagingManager == null || !manager.IsListening)
+                return;
+            if (!ReferenceEquals(registeredMessagingManager, manager.CustomMessagingManager))
                 return;
 
             byte[] payload = packet.Serialize();
@@ -275,6 +358,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
         {
             NetworkManager manager = NetworkManager.Singleton;
             if (manager == null || !manager.IsListening)
+                return;
+
+            if (!manager.IsServer && !IsClientSenderAuthorized(senderClientId, NetworkManager.ServerClientId))
                 return;
 
             int length = reader.Length - reader.Position;
@@ -373,8 +459,11 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
             for (int i = 0; i < round.allPlayerScripts.Length; i++)
             {
                 PlayerControllerB candidate = round.allPlayerScripts[i];
-                if (candidate != null && candidate.actualClientId == clientId)
+                if (TryGetPlayerClientId(candidate, out ulong candidateClientId) &&
+                    candidateClientId == clientId)
+                {
                     return candidate;
+                }
             }
             return null;
         }
@@ -391,6 +480,16 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
             internal ulong TargetPlayerClientId { get; }
             internal string PackId { get; }
             internal string InteractionId { get; }
+        }
+    }
+
+    [HarmonyPatch(typeof(GameNetworkManager), nameof(GameNetworkManager.Disconnect))]
+    internal static class InteractionNetworkSyncDisconnectPatch
+    {
+        [HarmonyPostfix]
+        private static void OnDisconnect()
+        {
+            LCInteractionNetworkSync.Reset();
         }
     }
 }
