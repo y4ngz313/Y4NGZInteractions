@@ -74,7 +74,9 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                 return VanillaPlayerStateAction.StopPlayerDied;
             }
 
-            // Enemy/cutscene-tier interactions own special animations and enemy locks on purpose.
+            // Interactions that intentionally hold vanilla special-animation / terminal flags opt
+            // out via stopOnVanillaSpecialAnimation=false; enemy grabs remain gated strictly by
+            // EnemyOrCutscene priority so stations still yield when grabbed by an enemy.
             bool exemptSpecial = !stopOnVanillaSpecialAnimation;
 
             if (state.IsClimbingLadder)
@@ -102,7 +104,6 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             }
 
             if (state.InAnimationWithEnemy &&
-                !exemptSpecial &&
                 sessionPriority < InteractionAnimationPriority.EnemyOrCutscene)
             {
                 blocker = "animation_with_enemy";

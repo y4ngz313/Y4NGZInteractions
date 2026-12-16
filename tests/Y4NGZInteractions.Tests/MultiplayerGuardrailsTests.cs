@@ -314,6 +314,62 @@ namespace Y4NGZInteractions.Tests
             Assert.True(
                 callsIsSenderAuthorized,
                 "LCInteractionNetworkSync.OnMessageReceived must call IsSenderAuthorized in compiled IL.");
+
+            // 4. Verify EnsureRegistered, SendPacket, and OnMessageReceived guard against NetworkManager.ShutdownInProgress.
+            foreach (string guardedMethodName in new[] { "EnsureRegistered", "SendPacket", "OnMessageReceived" })
+            {
+                MethodDefinitionHandle guardedHandle = FindMethodDefinition(mr, syncTypeDef, guardedMethodName);
+                Assert.False(guardedHandle.IsNil, $"LCInteractionNetworkSync.{guardedMethodName} not found.");
+                List<IlInstruction> guardedIl = IlInspector.DecodeMethodBody(peReader, mr.GetMethodDefinition(guardedHandle));
+                bool readsShutdownInProgress = false;
+                foreach (IlInstruction instr in guardedIl)
+                {
+                    if (instr.OpCode != OpCodes.Call && instr.OpCode != OpCodes.Callvirt)
+                        continue;
+
+                    ResolvedMember call = IlInspector.ResolveMember(mr, instr.Operand);
+                    if (call.DeclaringType == "Unity.Netcode.NetworkManager" &&
+                        call.Name == "get_ShutdownInProgress")
+                    {
+                        readsShutdownInProgress = true;
+                        break;
+                    }
+                }
+
+                Assert.True(
+                    readsShutdownInProgress,
+                    $"LCInteractionNetworkSync.{guardedMethodName} must check NetworkManager.ShutdownInProgress in compiled IL.");
+            }
+        }
+
+        [Fact]
+        public void RestoreDiagnosticsSyncObservedPlayerAvoidsUnityFakeNullInequality()
+        {
+            string dllPath = ResolveInteractionsAssemblyPath();
+
+            using FileStream stream = File.OpenRead(dllPath);
+            using var peReader = new PEReader(stream);
+            MetadataReader mr = peReader.GetMetadataReader();
+
+            const string diagnosticsTypeName =
+                "Y4NGZInteractions.InteractionAnimationApi.InteractionAnimationApiRestoreDiagnostics";
+            TypeDefinitionHandle diagTypeHandle = FindTypeDefinition(mr, diagnosticsTypeName);
+            Assert.False(diagTypeHandle.IsNil, $"Type '{diagnosticsTypeName}' not found.");
+            MethodDefinitionHandle syncHandle = FindMethodDefinition(
+                mr, mr.GetTypeDefinition(diagTypeHandle), "SyncObservedPlayer");
+            Assert.False(syncHandle.IsNil, "SyncObservedPlayer not found.");
+
+            List<IlInstruction> il = IlInspector.DecodeMethodBody(peReader, mr.GetMethodDefinition(syncHandle));
+            foreach (IlInstruction instr in il)
+            {
+                if (instr.OpCode != OpCodes.Call && instr.OpCode != OpCodes.Callvirt)
+                    continue;
+
+                ResolvedMember call = IlInspector.ResolveMember(mr, instr.Operand);
+                Assert.False(
+                    call.DeclaringType == "UnityEngine.Object" && call.Name == "op_Inequality",
+                    "SyncObservedPlayer must not use UnityEngine.Object.op_Inequality (fake-null skips Quit-to-Menu reset).");
+            }
         }
 
         private static void CollectHarmonyPatchTargets(

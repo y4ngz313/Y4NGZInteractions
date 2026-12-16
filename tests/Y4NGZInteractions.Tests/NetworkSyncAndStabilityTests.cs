@@ -79,6 +79,19 @@ public sealed class NetworkSyncAndStabilityTests : IDisposable
     }
 
     [Fact]
+    public void NetworkSyncReadinessRejectsShutdownInProgressAndInactiveManagers()
+    {
+        Assert.True(LCInteractionNetworkSync.IsNetworkManagerReady(
+            isListening: true, shutdownInProgress: false, hasCustomMessagingManager: true));
+        Assert.False(LCInteractionNetworkSync.IsNetworkManagerReady(
+            isListening: true, shutdownInProgress: true, hasCustomMessagingManager: true));
+        Assert.False(LCInteractionNetworkSync.IsNetworkManagerReady(
+            isListening: false, shutdownInProgress: false, hasCustomMessagingManager: true));
+        Assert.False(LCInteractionNetworkSync.IsNetworkManagerReady(
+            isListening: true, shutdownInProgress: false, hasCustomMessagingManager: false));
+    }
+
+    [Fact]
     public void NetworkSyncRegistersPerCustomMessagingManagerAndResetsAcrossLobbies()
     {
         var lobby1Messaging = (CustomMessagingManager)RuntimeHelpers.GetUninitializedObject(typeof(CustomMessagingManager));

@@ -131,6 +131,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
         internal static int TrackedRemoteHandleCount => RemoteHandlesByPlayer.Count;
         internal static int TrackedLocalRecordCount => LocalSyncedRecords.Count;
 
+        internal static bool IsNetworkManagerReady(
+            bool isListening,
+            bool shutdownInProgress,
+            bool hasCustomMessagingManager)
+        {
+            return isListening && !shutdownInProgress && hasCustomMessagingManager;
+        }
+
         /// <summary>
         /// Ensures the named-message handler is registered on the active <see cref="NetworkManager"/>.
         /// Called automatically by the synced API methods, or early during round join to receive
@@ -139,8 +147,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
         public static bool EnsureRegistered()
         {
             NetworkManager manager = NetworkManager.Singleton;
-            if (manager == null || manager.CustomMessagingManager == null || !manager.IsListening)
+            if (manager == null ||
+                !IsNetworkManagerReady(
+                    manager.IsListening,
+                    manager.ShutdownInProgress,
+                    manager.CustomMessagingManager != null))
+            {
                 return false;
+            }
 
             return EnsureRegisteredOn(
                 manager.CustomMessagingManager,
@@ -339,8 +353,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
         private static void SendPacket(InteractionSyncPacket packet)
         {
             NetworkManager manager = NetworkManager.Singleton;
-            if (manager == null || manager.CustomMessagingManager == null || !manager.IsListening)
+            if (manager == null ||
+                !IsNetworkManagerReady(
+                    manager.IsListening,
+                    manager.ShutdownInProgress,
+                    manager.CustomMessagingManager != null))
+            {
                 return;
+            }
             if (!ReferenceEquals(registeredMessagingManager, manager.CustomMessagingManager))
                 return;
 
@@ -357,7 +377,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi.Networking
         private static void OnMessageReceived(ulong senderClientId, FastBufferReader reader)
         {
             NetworkManager manager = NetworkManager.Singleton;
-            if (manager == null || !manager.IsListening)
+            if (manager == null || !manager.IsListening || manager.ShutdownInProgress)
                 return;
 
             if (!manager.IsServer && !IsClientSenderAuthorized(senderClientId, NetworkManager.ServerClientId))

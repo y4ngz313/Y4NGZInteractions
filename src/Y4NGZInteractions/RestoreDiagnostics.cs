@@ -1675,14 +1675,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                     return;
 
                 PlayerControllerB player = ResolveLocalPlayer();
-                if (player == null)
-                {
-                    if (observedPlayer != null)
-                        ObservePlayer(null);
+                if (!SyncObservedPlayer(player))
                     return;
-                }
-
-                ObservePlayer(player);
 
                 if (frameLoggerEnabled)
                 {
@@ -1732,7 +1726,22 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             }
         }
 
-        private static void ObservePlayer(PlayerControllerB player)
+        internal static PlayerControllerB ObservedPlayer => observedPlayer;
+
+        internal static bool SyncObservedPlayer(PlayerControllerB player)
+        {
+            if (ReferenceEquals(player, null) || player == null)
+            {
+                if (!ReferenceEquals(observedPlayer, null))
+                    ObservePlayer(null);
+                return false;
+            }
+
+            ObservePlayer(player);
+            return true;
+        }
+
+        internal static void ObservePlayer(PlayerControllerB player)
         {
             if (ReferenceEquals(observedPlayer, player))
                 return;

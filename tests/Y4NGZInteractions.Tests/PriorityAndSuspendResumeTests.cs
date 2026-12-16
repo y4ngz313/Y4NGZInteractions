@@ -443,6 +443,114 @@ public sealed class PriorityAndSuspendResumeTests : IDisposable
     }
 
     [Fact]
+    public void VanillaPlayerStatePolicyInterruptsLowerPriorityInteractionsOnEnemyGrabEvenWhenSpecialExempt()
+    {
+        var enemyGrab = new VanillaPlayerStateSnapshot(false, false, true, false, true, false, false, false, false, false);
+
+        // StationOrMovement with stopOnVanillaSpecialAnimation=false (e.g. CCTV / Mainframe) must still yield to enemy grabs.
+        Assert.Equal(
+            VanillaPlayerStateAction.StopInterrupted,
+            VanillaPlayerStatePolicy.Evaluate(
+                enemyGrab,
+                stopOnVanillaSpecialAnimation: false,
+                suspendWhenPreempted: false,
+                InteractionAnimationPriority.StationOrMovement,
+                out string stationBlocker));
+        Assert.Equal("animation_with_enemy", stationBlocker);
+
+        Assert.Equal(
+            VanillaPlayerStateAction.Suspend,
+            VanillaPlayerStatePolicy.Evaluate(
+                enemyGrab,
+                stopOnVanillaSpecialAnimation: false,
+                suspendWhenPreempted: true,
+                InteractionAnimationPriority.StationOrMovement,
+                out string suspendBlocker));
+        Assert.Equal("animation_with_enemy", suspendBlocker);
+
+        // EnemyOrCutscene owns enemy grabs and continues.
+        Assert.Equal(
+            VanillaPlayerStateAction.Continue,
+            VanillaPlayerStatePolicy.Evaluate(
+                enemyGrab,
+                stopOnVanillaSpecialAnimation: false,
+                suspendWhenPreempted: false,
+                InteractionAnimationPriority.EnemyOrCutscene,
+                out _));
+    }
+
+    [Fact]
+    public void TickPrunesBodyClaimsForDestroyedPlayersAndRetainsLiveClaims()
+    {
+        // Default production validator treats uninitialized / Unity-destroyed PlayerControllerB
+        // (m_CachedPtr == 0 -> Unity operator== null) as invalid and prunes it on Tick.
+        var defaultCoordinator = CreateCoordinator(new Queue<FakePresenter>());
+        try
+        {
+            Assert.True(defaultCoordinator.TryClaimPlayerBody(
+                player, "Lobby1.Station", InteractionAnimationPriority.StationOrMovement, out _, out _));
+            Assert.Equal(1, defaultCoordinator.ActiveBodyClaimCount);
+            Assert.True(defaultCoordinator.IsPlayerBodyClaimed(player, out _));
+
+            defaultCoordinator.Tick(0.016f);
+
+            Assert.Equal(0, defaultCoordinator.ActiveBodyClaimCount);
+            Assert.False(defaultCoordinator.IsPlayerBodyClaimed(player, out _));
+        }
+        finally
+        {
+            defaultCoordinator.Shutdown();
+        }
+
+        // Injectable liveness validator proves live claims survive Tick while destroyed claims are pruned.
+        var playerA = (PlayerControllerB)RuntimeHelpers.GetUninitializedObject(typeof(PlayerControllerB));
+        var playerB = (PlayerControllerB)RuntimeHelpers.GetUninitializedObject(typeof(PlayerControllerB));
+        bool playerAAlive = true;
+        bool playerBAlive = true;
+        var trackedCoordinator = new InteractionAnimationCoordinator(
+            null,
+            _ => new FakePresenter(),
+            () => playerA,
+            (PlayerControllerB _, InteractionAnimationPresentationKind _, InteractionAnimationHandle[] _, out string reason) =>
+            {
+                reason = string.Empty;
+                return true;
+            },
+            (context, presenter) => new InteractionAnimationSession(context, presenter, null, () => null),
+            null,
+            _ => currentVanillaState,
+            p => (ReferenceEquals(p, playerA) && playerAAlive) || (ReferenceEquals(p, playerB) && playerBAlive));
+        try
+        {
+            Assert.True(trackedCoordinator.TryClaimPlayerBody(
+                playerA, "Lobby1.Mainframe", InteractionAnimationPriority.StationOrMovement, out _, out _));
+            Assert.True(trackedCoordinator.TryClaimPlayerBody(
+                playerB, "Lobby1.Cctv", InteractionAnimationPriority.StationOrMovement, out _, out _));
+            Assert.Equal(2, trackedCoordinator.ActiveBodyClaimCount);
+
+            trackedCoordinator.Tick(0.016f);
+            Assert.Equal(2, trackedCoordinator.ActiveBodyClaimCount);
+            Assert.True(trackedCoordinator.IsPlayerBodyClaimed(playerA, out string ownerA));
+            Assert.Equal("Lobby1.Mainframe", ownerA);
+            Assert.True(trackedCoordinator.IsPlayerBodyClaimed(playerB, out string ownerB));
+            Assert.Equal("Lobby1.Cctv", ownerB);
+
+            // Simulate playerA being destroyed on scene unload / disconnect.
+            playerAAlive = false;
+            trackedCoordinator.Tick(0.016f);
+
+            Assert.Equal(1, trackedCoordinator.ActiveBodyClaimCount);
+            Assert.False(trackedCoordinator.IsPlayerBodyClaimed(playerA, out _));
+            Assert.True(trackedCoordinator.IsPlayerBodyClaimed(playerB, out ownerB));
+            Assert.Equal("Lobby1.Cctv", ownerB);
+        }
+        finally
+        {
+            trackedCoordinator.Shutdown();
+        }
+    }
+
+    [Fact]
     public void TryStopInteractionsForPlayerRespectsMaxPriorityFilter()
     {
         var presenters = new Queue<FakePresenter>(new[] { new FakePresenter() });
