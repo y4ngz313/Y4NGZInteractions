@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using BepInEx.Configuration;
 using BepInEx.Logging;
+using GameNetcodeStuff;
 using Xunit;
 using Y4NGZInteractions.InteractionAnimationApi;
 
@@ -86,6 +89,38 @@ public sealed class InteractionTelemetryLoggerTests : IDisposable
         InteractionAnimationApiRestoreDiagnostics.Shutdown();
 
         Assert.False(InteractionAnimationApiRestoreDiagnostics.InteractionTelemetryLoggerEnabled);
+    }
+
+    [Fact]
+    public void SyncObservedPlayerClearsDestroyedObservedPlayerCachesOnMenuReturn()
+    {
+        var destroyedPlayer =
+            (PlayerControllerB)RuntimeHelpers.GetUninitializedObject(typeof(PlayerControllerB));
+        Assert.False(ReferenceEquals(destroyedPlayer, null));
+
+        InteractionAnimationApiRestoreDiagnostics.ObservePlayer(destroyedPlayer);
+        Assert.True(ReferenceEquals(InteractionAnimationApiRestoreDiagnostics.ObservedPlayer, destroyedPlayer));
+
+        FieldInfo renderPlayerField = typeof(InteractionAnimationApiRestoreDiagnostics)
+            .GetField("renderSessionPlayer", BindingFlags.Static | BindingFlags.NonPublic);
+        FieldInfo ikBakePlayerField = typeof(InteractionAnimationApiRestoreDiagnostics)
+            .GetField("ikBakeProbePlayer", BindingFlags.Static | BindingFlags.NonPublic);
+        FieldInfo customAnimField = typeof(InteractionAnimationApiRestoreDiagnostics)
+            .GetField("customAnimationHasRun", BindingFlags.Static | BindingFlags.NonPublic);
+        Assert.NotNull(renderPlayerField);
+        Assert.NotNull(ikBakePlayerField);
+        Assert.NotNull(customAnimField);
+        renderPlayerField.SetValue(null, destroyedPlayer);
+        ikBakePlayerField.SetValue(null, destroyedPlayer);
+        customAnimField.SetValue(null, true);
+
+        // Returning to Main Menu resolves null local player; SyncObservedPlayer must reset
+        // observedPlayer and caches via ReferenceEquals rather than Unity's overloaded operator!=.
+        Assert.False(InteractionAnimationApiRestoreDiagnostics.SyncObservedPlayer(null));
+        Assert.True(ReferenceEquals(InteractionAnimationApiRestoreDiagnostics.ObservedPlayer, null));
+        Assert.Null(renderPlayerField.GetValue(null));
+        Assert.Null(ikBakePlayerField.GetValue(null));
+        Assert.False((bool)customAnimField.GetValue(null)!);
     }
 
     private void RegisterPack()

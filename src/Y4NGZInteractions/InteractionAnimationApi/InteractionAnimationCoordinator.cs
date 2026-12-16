@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using BepInEx.Logging;
 using GameNetcodeStuff;
 using UnityEngine;
@@ -26,6 +27,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
         private readonly Func<InteractionAnimationContext, IInteractionPresenter,
             InteractionAnimationSession> sessionFactory;
         private readonly Func<PlayerControllerB, VanillaPlayerStateSnapshot?> vanillaStateReader;
+        private readonly Func<PlayerControllerB, bool> playerAliveValidator;
         private readonly Dictionary<string, RegisteredPackSnapshot> packs =
             new Dictionary<string, RegisteredPackSnapshot>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<InteractionAnimationHandle, InteractionAnimationSession>
@@ -41,6 +43,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             new List<InteractionAnimationHandle>();
         private readonly List<InteractionAnimationHandle> parkedHandleBuffer =
             new List<InteractionAnimationHandle>();
+        private readonly List<InteractionBodyClaimHandle> bodyClaimPruneBuffer =
+            new List<InteractionBodyClaimHandle>();
         private readonly List<InteractionAnimationSession> postAnimationSessionBuffer =
             new List<InteractionAnimationSession>();
         private readonly Action<bool> postAnimationRunnerSwitch;
@@ -48,6 +52,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             new InteractionAnimationResourceLeaseRegistry();
         private long nextStartSequence;
         private bool postAnimationRunnerRunning;
+
+        internal int ActiveBodyClaimCount => bodyClaims.Count;
 
         internal InteractionAnimationCoordinator(
             ManualLogSource logger,
@@ -57,7 +63,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             Func<InteractionAnimationContext, IInteractionPresenter,
                 InteractionAnimationSession> sessionFactory = null,
             Action<bool> postAnimationRunnerSwitch = null,
-            Func<PlayerControllerB, VanillaPlayerStateSnapshot?> vanillaStateReader = null)
+            Func<PlayerControllerB, VanillaPlayerStateSnapshot?> vanillaStateReader = null,
+            Func<PlayerControllerB, bool> playerAliveValidator = null)
         {
             this.logger = logger;
             this.presenterFactory = presenterFactory ?? CreateDefaultPresenter;
@@ -69,6 +76,7 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             this.postAnimationRunnerSwitch =
                 postAnimationRunnerSwitch ?? PostAnimationCallbackRunner.SetRunning;
             this.vanillaStateReader = vanillaStateReader;
+            this.playerAliveValidator = playerAliveValidator;
         }
 
         internal bool TryRegisterInteractionPack(
@@ -530,8 +538,14 @@ namespace Y4NGZInteractions.InteractionAnimationApi
                     TryStopInteraction(session.Handle, InteractionAnimationStopReason.Interrupted);
             }
 
+            StartOfRound owningRound;
+            try { owningRound = StartOfRound.Instance; }
+            catch { owningRound = null; }
+
             claimHandle = InteractionBodyClaimHandle.NewHandle();
-            bodyClaims.Add(claimHandle, new BodyClaimRecord(claimHandle, player, ownerId.Trim(), priority));
+            bodyClaims.Add(
+                claimHandle,
+                new BodyClaimRecord(claimHandle, player, ownerId.Trim(), priority, owningRound));
             if (InteractionAnimationApiRestoreDiagnostics.InteractionTelemetryLoggerEnabled)
             {
                 logger?.LogInfo(
@@ -773,6 +787,8 @@ namespace Y4NGZInteractions.InteractionAnimationApi
 
         internal void Tick(float deltaTime)
         {
+            PruneInvalidBodyClaims();
+
             // Not re-entrant: Tick is only called from InteractionRuntimeHost.LateUpdate; a nested Tick would clear this buffer.
             if (activeSessions.Count > 0)
             {
@@ -1282,24 +1298,98 @@ namespace Y4NGZInteractions.InteractionAnimationApi
             internal float SettleRemainingSeconds { get; set; }
         }
 
+        private void PruneInvalidBodyClaims()
+        {
+            if (bodyClaims.Count == 0)
+                return;
+
+            bodyClaimPruneBuffer.Clear();
+            foreach (KeyValuePair<InteractionBodyClaimHandle, BodyClaimRecord> pair in bodyClaims)
+            {
+                if (!IsBodyClaimValid(pair.Value))
+                    bodyClaimPruneBuffer.Add(pair.Key);
+            }
+
+            if (bodyClaimPruneBuffer.Count == 0)
+                return;
+
+            try
+            {
+                for (int i = 0; i < bodyClaimPruneBuffer.Count; i++)
+                {
+                    InteractionBodyClaimHandle handle = bodyClaimPruneBuffer[i];
+                    if (bodyClaims.TryGetValue(handle, out BodyClaimRecord removed))
+                    {
+                        bodyClaims.Remove(handle);
+                        if (InteractionAnimationApiRestoreDiagnostics.InteractionTelemetryLoggerEnabled)
+                        {
+                            logger?.LogInfo(
+                                "[LCInteractionAnimationAPI] body.claim_pruned: " +
+                                $"claim={handle} owner='{removed.OwnerId}'.");
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                bodyClaimPruneBuffer.Clear();
+            }
+        }
+
+        private bool IsBodyClaimValid(BodyClaimRecord claim)
+        {
+            if (playerAliveValidator != null)
+                return playerAliveValidator(claim.Player);
+
+            PlayerControllerB player = claim.Player;
+            if (ReferenceEquals(player, null))
+                return false;
+            try
+            {
+                return IsUnityPlayerAndRoundAlive(player, claim.OwningRound);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsUnityPlayerAndRoundAlive(
+            PlayerControllerB player,
+            StartOfRound owningRound)
+        {
+            if (player == null || player.gameObject == null || !player.gameObject.scene.IsValid())
+                return false;
+            if (!ReferenceEquals(owningRound, null) &&
+                !ReferenceEquals(StartOfRound.Instance, owningRound))
+            {
+                return false;
+            }
+            return true;
+        }
+
         private readonly struct BodyClaimRecord
         {
             internal BodyClaimRecord(
                 InteractionBodyClaimHandle handle,
                 PlayerControllerB player,
                 string ownerId,
-                InteractionAnimationPriority priority)
+                InteractionAnimationPriority priority,
+                StartOfRound owningRound)
             {
                 Handle = handle;
                 Player = player;
                 OwnerId = ownerId;
                 Priority = priority;
+                OwningRound = owningRound;
             }
 
             internal InteractionBodyClaimHandle Handle { get; }
             internal PlayerControllerB Player { get; }
             internal string OwnerId { get; }
             internal InteractionAnimationPriority Priority { get; }
+            internal StartOfRound OwningRound { get; }
         }
 
         // Every removal from activeSessions goes through here so a removed session's callback
