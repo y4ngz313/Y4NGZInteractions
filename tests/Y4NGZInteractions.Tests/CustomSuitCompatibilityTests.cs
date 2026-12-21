@@ -11,6 +11,20 @@ public sealed class CustomSuitCompatibilityTests
     private static Quaternion Q(float x, float y, float z, float w) => CustomSuitKinematicsMath.Quat(x, y, z, w);
 
     [Fact]
+    public void ExternalModelSyncRunner_BeforeRenderHookPolicy_UnhooksWhenRunnerDestroyedOrStopped()
+    {
+        Assert.True(ExternalModelSyncRunner.ShouldHookBeforeRender(instanceAlive: true, isRunning: true, alreadyHooked: false));
+        Assert.False(ExternalModelSyncRunner.ShouldHookBeforeRender(instanceAlive: false, isRunning: true, alreadyHooked: false));
+        Assert.False(ExternalModelSyncRunner.ShouldHookBeforeRender(instanceAlive: true, isRunning: false, alreadyHooked: false));
+        Assert.False(ExternalModelSyncRunner.ShouldHookBeforeRender(instanceAlive: true, isRunning: true, alreadyHooked: true));
+
+        Assert.True(ExternalModelSyncRunner.ShouldUnhookBeforeRender(instanceAlive: false, isRunning: true, alreadyHooked: true));
+        Assert.True(ExternalModelSyncRunner.ShouldUnhookBeforeRender(instanceAlive: true, isRunning: false, alreadyHooked: true));
+        Assert.False(ExternalModelSyncRunner.ShouldUnhookBeforeRender(instanceAlive: true, isRunning: true, alreadyHooked: true));
+        Assert.False(ExternalModelSyncRunner.ShouldUnhookBeforeRender(instanceAlive: false, isRunning: false, alreadyHooked: false));
+    }
+
+    [Fact]
     public void CustomSuitSettings_DefaultsAreSafeAndTogglesRoundTrip()
     {
         CustomSuitSettings.Shutdown();
